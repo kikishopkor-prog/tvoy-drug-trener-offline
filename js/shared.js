@@ -201,8 +201,10 @@ export function MaterialsView({ trainer }) {
     if (m.url) { window.open(m.url, '_blank', 'noopener'); return; }
     if (!m.path) { toast('Файл ещё не загружен', true); return; }
     const win = window.open('', '_blank');
-    const r = await q(sb.storage.from('materials').createSignedUrl(m.path, 3600));
-    if (win) win.location = r.signedUrl; else location.href = r.signedUrl;
+    try {
+      const r = await q(sb.storage.from('materials').createSignedUrl(m.path, 3600));
+      if (win) win.location = r.signedUrl; else location.href = r.signedUrl;
+    } catch (e) { if (win) win.close(); }
   };
   const upload = async (m, e) => {
     const f = e.target.files && e.target.files[0];
