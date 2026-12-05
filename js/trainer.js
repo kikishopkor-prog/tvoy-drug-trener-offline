@@ -2,7 +2,7 @@
 import {
   html, useState, useEffect, useMemo, useRef, sb, q, toast, useLoad, loadExercises, go, download, uuid,
   Icon, Top, Nav, Chips, Sheet, Field, Btn, Stat, Bar, Loading, Empty,
-  WD, GROUPS, slotsFor, todayISO, addDays, iso, ruDate, ruTime, wdIdx, toNum, num,
+  WD, GROUPS, slotsFor, todayISO, addDays, iso, ruDate, ruTime, wdIdx, toNum, num, timeFor, hasSchedule,
 } from './lib.js';
 import { ProgramEditor, normalizeProgram, blankFrom } from './program.js';
 import { ProgressView, PhotosView, DiaryView, MaterialsView } from './shared.js';
@@ -14,9 +14,15 @@ async function loadHours() {
   const r = await q(sb.from('settings').select('value').eq('key', 'work_hours').maybeSingle());
   return (r && r.value) || DEFAULT_HOURS;
 }
-const schedText = (c) => (c.weekdays && c.weekdays.length ? c.weekdays.map((d) => WD[d]).join(', ') : 'дни не выбраны') + (c.time ? ' · ' + c.time : '');
+const schedText = (c) => {
+  const ws = c.weekdays || [];
+  if (!ws.length) return 'дни не выбраны';
+  const ts = ws.map((d) => timeFor(c, d));
+  if (ts.every((t) => t === ts[0])) return ws.map((d) => WD[d]).join(', ') + (ts[0] ? ' · ' + ts[0] : '');
+  return ws.map((d, i) => WD[d] + ' ' + (ts[i] || '—')).join(', ');
+};
 const left = (c) => Math.max(0, (c.package_total || 0) - (c.package_used || 0));
-const initials = (name) => name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('');
+const initials = (name) => { const w = name.split(/\s+/).filter(Boolean); return w.length > 1 ? w.slice(0, 2).map((x) => x[0].toUpperCase()).join('') : (w[0] || '?').slice(0, 2); };
 const sessionDate = (dateISO, time) => { const [h, m] = (time || '10:00').split(':').map(Number); const d = new Date(dateISO + 'T00:00:00'); d.setHours(h, m || 0, 0, 0); return d; };
 
 // Автосохранение с задержкой
@@ -139,14 +145,14 @@ function TClientForm({ id }) {
       days_per_week: m.days_per_week || 3, weekdays: m.weekdays || [], time: m.time || '',
       package_total: String(m.package_total ?? 12), package_used: String(m.package_used ?? 0),
       kcal: String((m.norm || {}).kcal ?? 1800), p: String((m.norm || {}).p ?? 110), fat: String((m.norm || {}).f ?? 60), c: String((m.norm || {}).c ?? 180),
-      partner: partner ? partner.id : '', template: '', active: m.active !== false,
+      partner: partner ? partner.id : '', template: '', active: m.active !== false, day_times: m.day_times || {}, perDay: !!(m.day_times && Object.keys(m.day_times).length),
     });
   }, [data]);
   if (loading || !f) return html`<div class="page"><${Top} title=${isNew ? 'Новый ученик' : 'Анкета'} back="/clients" /><${Loading} /></div>`;
   const set = (k) => (v) => setF({ ...f, [k]: v });
   const partner = data.clients.find((c) => c.id === f.partner);
   const others = data.clients.filter((c) => c.id !== id && c.id !== f.partner);
-  const busyAt = (d, t) => others.some((c) => c.time === t && (c.weekdays || []).includes(d));
+  const busyAt = (d, t) => others.some((c) => (c.weekdays || []).includes(d) && timeFor(c, d) === t);
   const H = data.hours;
   const times = f.weekdays.length ? slotsFor(H.days[f.weekdays[0]], H.slot).filter((t) => f.weekdays.every((d) => slotsFor(H.days[d], H.slot).includes(t) && !busyAt(d, t))) : [];
   const toggleDay = (d) => {
@@ -154,7 +160,7 @@ function TClientForm({ id }) {
     if (w.includes(d)) w = w.filter((x) => x !== d); else { if (w.length >= f.days_per_week) w.shift(); w.push(d); }
     setF({ ...f, weekdays: w.sort((x, y) => x - y) });
   };
-  const usePartnerSlot = () => partner && setF({ ...f, weekdays: partner.weekdays || [], time: partner.time || '', days_per_week: partner.days_per_week || f.days_per_week });
+  const usePartnerSlot = () => partner && setF({ ...f, weekdays: partner.weekdays || [], time: partner.time || '', day_times: partner.day_times || {}, perDay: !!(partner.day_times && Object.keys(partner.day_times).length), days_per_week: partner.days_per_week || f.days_per_week });
 
   const save = async () => {
     if (!f.full_name.trim()) { toast('Напиши имя ученика', true); return; }
@@ -163,6 +169,7 @@ function TClientForm({ id }) {
       const rec = {
         full_name: f.full_name.trim(), email: f.email.trim().toLowerCase() || null, goal: f.goal.trim() || null, start_date: f.start_date || null,
         days_per_week: f.days_per_week, weekdays: f.weekdays, time: f.time || null,
+        day_times: f.perDay ? Object.fromEntries(f.weekdays.filter((d) => f.day_times[d]).map((d) => [d, f.day_times[d]])) : {},
         package_total: parseInt(f.package_total) || 0, package_used: parseInt(f.package_used) || 0,
         norm: { kcal: toNum(f.kcal), p: toNum(f.p), f: toNum(f.fat), c: toNum(f.c) }, active: f.active,
       };
@@ -226,6 +233,8 @@ function TClientForm({ id }) {
       <span class="muted small b">Свободное время во все выбранные дни</span>
       ${f.weekdays.length ? (times.length ? html`<${Chips} items=${times} value=${f.time} onChange=${set('time')} wrap />` : html`<p class="red small">В эти дни нет общего свободного окошка.</p>`) : html`<p class="muted small">Сначала выбери дни.</p>`}
       <${Field} label="Или впиши время вручную" value=${f.time} onInput=${set('time')} placeholder="10:00" />
+      <label class="check"><input type="checkbox" checked=${f.perDay} onChange=${(e) => setF({ ...f, perDay: e.target.checked })} /> Разное время в разные дни</label>
+      ${f.perDay && html`<div class="grid3">${f.weekdays.map((d) => html`<${Field} label=${WD[d]} type="time" value=${f.day_times[d] || f.time} onInput=${(v) => setF({ ...f, day_times: { ...f.day_times, [d]: v } })} />`)}</div>`}
       <a class="red small b" href="#/schedule">Открыть моё расписание</a>
     </section>
     ${isNew && html`<section class="card"><h2>Программа из шаблона</h2>
@@ -397,10 +406,12 @@ function TCalendar() {
       const existing = await q(sb.from('sessions').select('client_id,starts_at,original_at').gte('starts_at', new Date(start + 'T00:00:00').toISOString()).lt('starts_at', new Date(end + 'T00:00:00').toISOString()));
       const has = new Set(existing.map((s) => s.client_id + '|' + iso(new Date(s.original_at || s.starts_at))));
       const rows = [];
-      d.clients.filter((c) => c.active && c.time && (c.weekdays || []).length).forEach((c) => {
+      d.clients.filter((c) => c.active && hasSchedule(c)).forEach((c) => {
         for (let i = 0; i < 28; i++) {
-          const day = addDays(start, i), dt = sessionDate(day, c.time);
-          if (!c.weekdays.includes(wdIdx(dt)) || dt < new Date()) continue;
+          const day = addDays(start, i), wd = wdIdx(new Date(day + 'T00:00:00'));
+          if (!c.weekdays.includes(wd)) continue;
+          const dt = sessionDate(day, timeFor(c, wd));
+          if (dt < new Date()) continue;
           if (!has.has(c.id + '|' + day)) rows.push({ client_id: c.id, starts_at: dt.toISOString() });
         }
       });
@@ -463,12 +474,12 @@ function MoveSheet({ s, onClose, onSaved }) {
 
 // ---------- Моё расписание ----------
 function TSchedule() {
-  const [d, loading, reload] = useLoad(async () => ({ hours: await loadHours(), clients: await q(sb.from('clients').select('id,full_name,weekdays,time,pair_id').eq('archived', false)) }), []);
+  const [d, loading, reload] = useLoad(async () => ({ hours: await loadHours(), clients: await q(sb.from('clients').select('id,full_name,weekdays,time,day_times,pair_id').eq('archived', false)) }), []);
   const [edit, setEdit] = useState(false);
   if (loading || !d) return html`<div class="page"><${Top} title="Моё расписание" back="/" /><${Loading} /></div>`;
   const H = d.hours;
-  const allTimes = [...new Set(WD.flatMap((_, i) => slotsFor(H.days[i], H.slot)))].sort();
-  const who = (di, t) => d.clients.filter((c) => c.time === t && (c.weekdays || []).includes(di));
+  const allTimes = [...new Set([...WD.flatMap((_, i) => slotsFor(H.days[i], H.slot)), ...d.clients.flatMap((c) => (c.weekdays || []).map((wd) => timeFor(c, wd))).filter(Boolean)])].sort();
+  const who = (di, t) => d.clients.filter((c) => (c.weekdays || []).includes(di) && timeFor(c, di) === t);
   let free = 0;
   const cells = allTimes.map((t) => WD.map((_, di) => {
     const works = slotsFor(H.days[di], H.slot).includes(t), cs = who(di, t);
@@ -477,11 +488,12 @@ function TSchedule() {
   }));
   return html`<div class="page">
     <${Top} title="Моё расписание" sub=${'Слоты по ' + H.slot + ' мин · обед не занимается'} back="/" />
-    <div class="grid2"><${Stat} label="Свободных окошек в неделю" value=${free} /><${Stat} label="Учеников с расписанием" value=${d.clients.filter((c) => c.time).length} /></div>
+    <div class="grid2"><${Stat} label="Свободных окошек в неделю" value=${free} /><${Stat} label="Учеников с расписанием" value=${d.clients.filter(hasSchedule).length} /></div>
     <div class="tbl-wrap"><table class="sched">
       <thead><tr><th></th>${WD.map((w, i) => html`<th>${w}${H.days[i] && H.days[i].on && H.days[i].lunch && H.days[i].lunch[0] ? html`<div class="tiny muted">обед ${H.days[i].lunch[0]}–${H.days[i].lunch[1]}</div>` : ''}</th>`)}</tr></thead>
       <tbody>${allTimes.map((t, ti) => html`<tr><th class="muted">${t}</th>${cells[ti].map((cell, di) => html`<td>
-        ${!cell.works ? html`<span class="slot off"></span>` : cell.cs.length ? html`<a class="slot busy" href=${cell.cs.length > 1 && cell.cs[0].pair_id ? '#/pair/' + cell.cs[0].pair_id : '#/client/' + cell.cs[0].id} title=${cell.cs.map((c) => c.full_name).join(' + ')}>${cell.cs.map((c) => initials(c.full_name)).join('+')}</a>`
+        ${cell.cs.length ? html`<a class="slot busy" href=${cell.cs.length > 1 && cell.cs[0].pair_id ? '#/pair/' + cell.cs[0].pair_id : '#/client/' + cell.cs[0].id} title=${cell.cs.map((c) => c.full_name).join(' + ')}>${cell.cs.map((c) => initials(c.full_name)).join('+')}</a>`
+          : !cell.works ? html`<span class="slot off"></span>`
           : html`<a class="slot free" href="#/client/new" title=${'Свободно: ' + WD[di] + ' ' + t}>+</a>`}</td>`)}</tr>`)}</tbody>
     </table></div>
     <div class="row wrap gap small muted"><span><span class="slot free mini-slot">+</span> свободно (нажми — новый ученик)</span><span><span class="slot busy mini-slot">АБ</span> занято</span><span><span class="slot off mini-slot"></span> не работаю</span></div>

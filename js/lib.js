@@ -22,13 +22,20 @@ export const unitOf = (k) => UNITS[k] || 'см';
 export const MAT_CATS = ['Питание', 'Тренировки', 'Восстановление', 'Прогресс'];
 
 // ---------- Числа и даты ----------
-export function parseSet(s) {
-  if (!s || !String(s).trim()) return null;
-  const t = String(s).replace(/,/g, '.');
+function parseOne(t) {
   const nums = (t.match(/\d+(\.\d+)?/g) || []).map(Number);
+  if (/^\s*св/i.test(t)) return nums.length ? { w: 0, reps: nums } : null;
+  if (/[а-яёa-z]/i.test(t)) return null;
   if (!/^\s*\d/.test(t)) return nums.length ? { w: 0, reps: nums } : null;
   if (nums.length < 2) return null;
   return { w: nums[0], reps: nums.slice(1) };
+}
+// "40-8-8-7", "40-8/8/7", "св-15-15-12"; несколько весов через ";" — берём самый тяжёлый
+export function parseSet(s) {
+  if (!s || !String(s).trim()) return null;
+  const parts = String(s).replace(/,/g, '.').split(';').map(parseOne).filter(Boolean);
+  if (!parts.length) return null;
+  return parts.reduce((a, b) => (b.w > a.w ? b : a));
 }
 export const sum = (a) => a.reduce((x, y) => x + y, 0);
 export const num = (x) => String(Math.round(x * 10) / 10).replace('.', ',');
@@ -61,6 +68,11 @@ export function slotsFor(cfg, slot = 90) {
 }
 
 export const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => { const r = (Math.random() * 16) | 0; return (c === 'x' ? r : (r & 3) | 8).toString(16); }));
+
+// Время ученика в конкретный день недели (у некоторых разное по дням)
+export const timeFor = (c, d) => (c.day_times && c.day_times[d]) || c.time || null;
+export const hasSchedule = (c) => (c.weekdays || []).length > 0 && (weekdaysTimes(c).every(Boolean));
+export const weekdaysTimes = (c) => (c.weekdays || []).map((d) => timeFor(c, d));
 
 // ---------- Навигация ----------
 export const go = (path) => { location.hash = path; };
