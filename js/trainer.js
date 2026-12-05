@@ -199,6 +199,15 @@ function TClientForm({ id }) {
       go('/client/' + cid);
     } finally { setBusy(false); }
   };
+  const removeForever = async () => {
+    const name = prompt('Удалить ученика НАВСЕГДА вместе с программой, замерами, фото, дневником, заметками и тренировками?\n\nЧтобы подтвердить, введи его имя: ' + data.me.full_name);
+    if (name === null) return;
+    if (name.trim().toLowerCase() !== data.me.full_name.trim().toLowerCase()) { toast('Имя не совпало — ничего не удалено', true); return; }
+    const photos = await q(sb.from('photos').select('path').eq('client_id', id));
+    if (photos.length) await sb.storage.from('photos').remove(photos.map((p) => p.path));
+    await q(sb.from('clients').delete().eq('id', id));
+    toast('Ученик удалён'); go('/clients');
+  };
   const archive = async (v) => {
     if (v && !confirm('Перенести ученика в архив? Вся история сохранится.')) return;
     await q(sb.from('clients').update({ archived: v, ...(v ? { pair_id: null } : {}) }).eq('id', id));
@@ -253,6 +262,8 @@ function TClientForm({ id }) {
       </div><p class="muted small">Ученик видит норму в дневнике, но не может её изменить.</p></section>
     <${Btn} icon="check" full disabled=${busy} onClick=${save}>${busy ? 'Сохраняю…' : 'Сохранить ученика'}<//>
     ${!isNew && data.me && !data.me.is_self && (data.me.archived ? html`<${Btn} kind="ghost" icon="archive" full onClick=${() => archive(false)}>Вернуть из архива<//>` : html`<${Btn} kind="ghost" icon="archive" full onClick=${() => archive(true)}>Перенести в архив<//>`)}
+    ${!isNew && data.me && !data.me.is_self && data.me.archived && html`<${Btn} kind="danger" icon="trash" full onClick=${removeForever}>Удалить навсегда<//>
+      <p class="muted small">Удаление нельзя отменить. Перед этим можно скачать резервную копию в Настройках.</p>`}
     ${f.email && html`<p class="muted small">Как ученику войти: открыть сайт приложения → «Регистрация» → указать этот e-mail (${f.email}) и придумать пароль.</p>`}
   </div>`;
 }
