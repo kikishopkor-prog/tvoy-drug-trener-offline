@@ -2,7 +2,7 @@
 import {
   html, useState, useEffect, useMemo, useRef, sb, q, toast, useLoad, loadExercises, go, download, uuid,
   Icon, Top, Nav, Chips, Sheet, Field, Btn, Stat, Bar, Loading, Empty,
-  WD, GROUPS, slotsFor, todayISO, addDays, iso, ruDate, ruTime, wdIdx, toNum, num, timeFor, hasSchedule,
+  WD, GROUPS, slotsFor, todayISO, addDays, iso, ruDate, ruTime, wdIdx, toNum, num, big, sum, parseSet, timeFor, hasSchedule,
 } from './lib.js';
 import { ProgramEditor, normalizeProgram, blankFrom } from './program.js';
 import { ProgressView, PhotosView, DiaryView, MaterialsView } from './shared.js';
@@ -54,6 +54,8 @@ export function TrainerApp({ route, onLogout }) {
   else if (a === 'pair') { page = html`<${TPair} pid=${b} />`; active = '/clients'; wide = true; }
   else if (a === 'calendar') { page = html`<${TCalendar} />`; active = '/calendar'; wide = true; }
   else if (a === 'schedule') { page = html`<${TSchedule} />`; wide = true; }
+  else if (a === 'free') page = html`<${TFree} />`;
+  else if (a === 'train') page = html`<${TTrain} sid=${b} />`;
   else if (a === 'templates') { page = html`<${TTemplates} />`; active = '/templates'; }
   else if (a === 'template') { page = html`<${TTemplate} id=${b} />`; active = '/templates'; wide = true; }
   else if (a === 'library') { page = html`<${TLibrary} />`; active = '/templates'; }
@@ -65,29 +67,39 @@ export function TrainerApp({ route, onLogout }) {
 }
 
 // ---------- Главная ----------
+const won = (x) => big(x || 0) + ' ₩';
 function THome() {
   const start = new Date(); start.setHours(0, 0, 0, 0);
   const end = new Date(start); end.setDate(end.getDate() + 1);
-  const [ses, loading] = useLoad(() => q(sb.from('sessions').select('*, clients(full_name, pair_id)').gte('starts_at', start.toISOString()).lt('starts_at', end.toISOString()).neq('status', 'cancelled').order('starts_at')), []);
+  const [d, loading] = useLoad(async () => ({
+    ses: await q(sb.from('sessions').select('*, clients(full_name, pair_id)').gte('starts_at', start.toISOString()).lt('starts_at', end.toISOString()).neq('status', 'cancelled').order('starts_at')),
+    renew: (await q(sb.from('clients').select('id,full_name,package_total,package_used,is_self').eq('archived', false).eq('active', true))).filter((c) => !c.is_self && c.package_total > 0 && left(c) <= 2),
+  }), []);
   const groups = [];
-  (ses || []).forEach((s) => {
+  ((d && d.ses) || []).forEach((s) => {
     const key = s.starts_at + '|' + (s.clients && s.clients.pair_id || s.client_id);
     const g = groups.find((x) => x.key === key);
     if (g) g.items.push(s); else groups.push({ key, items: [s] });
   });
-  const tiles = [['Мой раздел', '/me', 'chart'], ['Ученики', '/clients', 'users'], ['Моё расписание', '/schedule', 'clock'], ['База упражнений', '/library', 'dumb'], ['Шаблоны программ', '/templates', 'note'], ['Календарь', '/calendar', 'cal'], ['Материалы', '/materials', 'book'], ['Настройки', '/settings', 'sliders']];
+  const tiles = [['Мой раздел', '/me', 'chart'], ['Мои свободные окошки', '/free', 'clock'], ['Настройки', '/settings', 'sliders']];
   return html`<div class="page">
     <${Top} title="Привет, Антон" sub=${ruDate(todayISO(), { weekday: 'long', day: 'numeric', month: 'long' })} />
     <section class="card">
       <div class="row between"><h2>Сегодня</h2><span class="badge">${groups.length} трен.</span></div>
-      ${loading && !ses ? html`<${Loading} />` : !groups.length ? html`<${Empty}>Сегодня тренировок нет. Чтобы они появились, открой «Календарь» и нажми «Заполнить на 4 недели».</${Empty}>` :
+      ${loading && !d ? html`<${Loading} />` : !groups.length ? html`<${Empty}>Сегодня тренировок нет. Чтобы они появились, открой «Календарь» и нажми «Заполнить на 4 недели».</${Empty}>` :
         groups.map((g) => {
           const s = g.items[0], pair = g.items.length > 1;
-          const href = pair && s.clients.pair_id ? '#/pair/' + s.clients.pair_id : '#/client/' + s.client_id + '/program';
-          return html`<a class="list-row link" href=${href}><b class="time">${ruTime(s.starts_at)}</b>
-            <div class="grow"><b>${g.items.map((x) => x.clients && x.clients.full_name).join(' + ')}</b><div class="muted small">${pair ? 'Пара' : 'Персональная'} · ${s.status === 'done' ? 'проведена' : 'запланирована'}</div></div><${Icon} n="next" /></a>`;
+          const done = g.items.every((x) => x.status === 'done');
+          const href = pair && s.clients.pair_id ? '#/pair/' + s.clients.pair_id : '#/client/' + s.client_id;
+          return html`<div class="list-row"><b class="time">${ruTime(s.starts_at)}</b>
+            <a class="grow link" href=${href}><b>${g.items.map((x) => x.clients && x.clients.full_name).join(' + ')}</b><div class="muted small">${pair ? 'Пара' : 'Персональная'}${s.status === 'missed' ? ' · пропущена' : ''}</div></a>
+            ${done ? html`<a class="badge green-bg" href=${'#/train/' + s.id}>Проведена</a>`
+              : html`<a class="btn primary start-btn" href=${'#/train/' + s.id}><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M7 4l13 8-13 8z"/></svg><span>Начать</span></a>`}</div>`;
         })}
     </section>
+    ${d && d.renew.length > 0 && html`<section class="card"><h2>Пора продлить пакет</h2>
+      ${d.renew.map((c) => html`<a class="list-row link" href=${'#/client/' + c.id}><b class="grow">${c.full_name}</b><span class=${'badge' + (left(c) === 0 ? ' red-bg' : '')}>осталось ${left(c)}</span><${Icon} n="next" /></a>`)}
+    </section>`}
     <div class="tiles">${tiles.map(([t, p, i]) => html`<a class="tile" href=${'#' + p}><span class="tile-ic"><${Icon} n=${i} /></span><b>${t}</b></a>`)}</div>
   </div>`;
 }
@@ -145,6 +157,7 @@ function TClientForm({ id }) {
       full_name: m.full_name || '', email: m.email || '', goal: m.goal || '', start_date: m.start_date || todayISO(),
       days_per_week: m.days_per_week || 3, weekdays: m.weekdays || [], time: m.time || '',
       package_total: String(m.package_total ?? 12), package_used: String(m.package_used ?? 0),
+      package_price: m.package_price ? String(m.package_price) : '', package_size: String(m.package_size ?? m.package_total ?? 12),
       kcal: String((m.norm || {}).kcal ?? 1800), p: String((m.norm || {}).p ?? 110), fat: String((m.norm || {}).f ?? 60), c: String((m.norm || {}).c ?? 180),
       partner: partner ? partner.id : '', template: '', active: m.active !== false, day_times: m.day_times || {}, perDay: !!(m.day_times && Object.keys(m.day_times).length),
     });
@@ -172,6 +185,7 @@ function TClientForm({ id }) {
         days_per_week: f.days_per_week, weekdays: f.weekdays, time: f.time || null,
         day_times: f.perDay ? Object.fromEntries(f.weekdays.filter((d) => f.day_times[d]).map((d) => [d, f.day_times[d]])) : {},
         package_total: parseInt(f.package_total) || 0, package_used: parseInt(f.package_used) || 0,
+        package_price: parseInt(String(f.package_price).replace(/\D/g, '')) || 0, package_size: parseInt(f.package_size) || 0,
         norm: { kcal: toNum(f.kcal), p: toNum(f.p), f: toNum(f.fat), c: toNum(f.c) }, active: f.active,
       };
       let cid = id;
@@ -187,6 +201,7 @@ function TClientForm({ id }) {
       const me = data.me || {};
       const oldPartner = me.pair_id ? data.clients.find((c) => c.pair_id === me.pair_id && c.id !== cid) : null;
       if (f.partner) {
+        await q(sb.from('clients').update({ package_price: rec.package_price, package_size: rec.package_size }).eq('id', f.partner));
         if (!oldPartner || oldPartner.id !== f.partner) {
           if (oldPartner) await q(sb.from('clients').update({ pair_id: null }).eq('id', oldPartner.id));
           const pid = (partner && partner.pair_id) || uuid();
@@ -219,13 +234,21 @@ function TClientForm({ id }) {
       <${Field} label="Имя и фамилия" value=${f.full_name} onInput=${set('full_name')} />
       <${Field} label="E-mail ученика (для входа в приложение)" type="email" value=${f.email} onInput=${set('email')} placeholder="name@mail.com" />
       <${Field} label="Цель" value=${f.goal} onInput=${set('goal')} placeholder="Снижение жира, сила…" />
-      <div class="grid3">
-        <${Field} label="Дата начала" type="date" value=${f.start_date} onInput=${set('start_date')} />
-        <${Field} label="Пакет, трен." inputmode="numeric" value=${f.package_total} onInput=${set('package_total')} />
-        <${Field} label="Проведено" inputmode="numeric" value=${f.package_used} onInput=${set('package_used')} />
-      </div>
+      <${Field} label="Дата начала" type="date" value=${f.start_date} onInput=${set('start_date')} />
       <label class="check"><input type="checkbox" checked=${f.active} onChange=${(e) => set('active')(e.target.checked)} /> Доступ ученика к приложению включён</label>
     </section>
+    ${!(data.me && data.me.is_self) && html`<section class="card"><h2>Пакет и оплата</h2>
+      <div class="grid2">
+        <${Field} label=${f.partner ? 'Цена пакета за двоих, ₩' : 'Цена пакета, ₩'} inputmode="numeric" value=${f.package_price} onInput=${set('package_price')} placeholder="450000" />
+        <${Field} label="Тренировок в пакете" inputmode="numeric" value=${f.package_size} onInput=${set('package_size')} />
+      </div>
+      <span class="muted small">${f.package_price ? won(parseInt(String(f.package_price).replace(/\D/g, '')) || 0) + (f.partner ? ' за двоих — у партнёра цена обновится тоже' : '') : 'Вписываешь один раз — при оплате сумма подставится сама.'}</span>
+      <div class="grid2">
+        <${Field} label="Сейчас в пакете, трен." inputmode="numeric" value=${f.package_total} onInput=${set('package_total')} />
+        <${Field} label="Из них проведено" inputmode="numeric" value=${f.package_used} onInput=${set('package_used')} />
+      </div>
+      <p class="muted small">Счётчик меняется сам: «Проведена» в календаре или «Завершить тренировку» −1, «Оплатил пакет» в профиле +пакет.</p>
+    </section>`}
     ${!(data.me && data.me.is_self) && html`<section class="card"><h2>Пара</h2>
       <select class="select" value=${f.partner} onChange=${(e) => set('partner')(e.target.value)} aria-label="Занимается в паре с">
         <option value="">Занимается один</option>
@@ -270,7 +293,8 @@ function TClientForm({ id }) {
 
 // ---------- Профиль ученика ----------
 function TProfile({ id }) {
-  const [d, loading] = useLoad(async () => {
+  const [rk, setRk] = useState(0);
+  const [d, loading, reloadP] = useLoad(async () => {
     const [c, meas, partner, next] = await Promise.all([
       q(sb.from('clients').select('*').eq('id', id).single()),
       q(sb.from('measurements').select('*').eq('client_id', id).order('date')),
@@ -278,7 +302,7 @@ function TProfile({ id }) {
       q(sb.from('sessions').select('*').eq('client_id', id).eq('status', 'planned').gte('starts_at', new Date().toISOString()).order('starts_at').limit(1)),
     ]);
     let mate = null;
-    if (c.pair_id) mate = (await q(sb.from('clients').select('id,full_name').eq('pair_id', c.pair_id).neq('id', id)))[0] || null;
+    if (c.pair_id) mate = (await q(sb.from('clients').select('*').eq('pair_id', c.pair_id).neq('id', id)))[0] || null;
     return { c, meas, mate, next: next[0] };
   }, [id]);
   if (loading || !d) return html`<div class="page"><${Top} title="Профиль" back="/clients" /><${Loading} /></div>`;
@@ -297,6 +321,7 @@ function TProfile({ id }) {
       ${!c.is_self && html`<${Bar} label=${'Пакет: проведено ' + c.package_used + ' из ' + c.package_total} value=${'осталось ' + left(c)} pct=${c.package_total ? (c.package_used / c.package_total) * 100 : 0} />`}
       ${mate && html`<a class="list-row link" href=${'#/pair/' + c.pair_id}><div class="grow"><b>В паре с: ${mate.full_name}</b><div class="muted small">Окошко общее, программы у каждого свои</div></div><${Icon} n="next" /></a>`}
     </section>
+    ${!c.is_self && html`<${Payments} c=${c} mate=${mate} reloadKey=${rk} onChanged=${() => { reloadP(); setRk(rk + 1); }} />`}
     <section class="card">${links.map(([t, p, i]) => html`<a class="list-row link" href=${'#/client/' + id + p}><span class="tile-ic"><${Icon} n=${i} /></span><b class="grow">${t}</b><${Icon} n="next" /></a>`)}</section>
     <section class="card"><h2>Норма питания</h2>
       <div class="grid4">${[['Ккал', (c.norm || {}).kcal], ['Белки', ((c.norm || {}).p ?? '—') + ' г'], ['Жиры', ((c.norm || {}).f ?? '—') + ' г'], ['Углев.', ((c.norm || {}).c ?? '—') + ' г']].map(([l, v]) => html`<div class="mini dark"><span class="muted small">${l}</span><b>${v ?? '—'}</b></div>`)}</div>
@@ -652,7 +677,7 @@ function TSettings({ onLogout }) {
   const exportAll = async () => {
     setBusy(true);
     try {
-      const tables = ['clients', 'programs', 'templates', 'exercises', 'measurements', 'daily_logs', 'notes', 'sessions', 'photos', 'materials', 'settings'];
+      const tables = ['clients', 'programs', 'templates', 'exercises', 'measurements', 'daily_logs', 'notes', 'sessions', 'photos', 'materials', 'settings', 'payments'];
       const out = { exported_at: new Date().toISOString() };
       for (const t of tables) out[t] = await q(sb.from(t).select('*'));
       download('tvoy-drug-trener-backup-' + todayISO() + '.json', JSON.stringify(out, null, 1));
@@ -661,6 +686,7 @@ function TSettings({ onLogout }) {
   };
   return html`<div class="page">
     <${Top} title="Настройки" back="/" />
+    <${Income} />
     <section class="card"><h2>Рабочее время</h2><p class="muted small">Дни, часы, обед и длина тренировки.</p><${Btn} kind="ghost" icon="clock" href="#/schedule">Открыть моё расписание<//></section>
     <section class="card"><h2>Резервная копия</h2>
       <p class="muted small">Скачивает все данные (учеников, программы, замеры, дневники, заметки, расписание) одним файлом. Делай раз в неделю и храни, например, на Google Диске. Фото и PDF хранятся в Supabase отдельно.</p>
@@ -690,4 +716,255 @@ function TMe() {
       <${Btn} icon="plus" disabled=${busy} onClick=${create}>${busy ? 'Создаю…' : 'Создать мой раздел'}<//>
     </section>
   </div>`;
+}
+
+// ---------- Тренировка сейчас ----------
+const MON = ['янв', 'фев', 'мар', 'апр', 'мая', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'];
+const dayLabel = (dISO) => { const d = new Date(dISO + 'T00:00:00'); return d.getDate() + ' ' + MON[d.getMonth()]; };
+const pickDay = (c, s, n) => {
+  const wd = wdIdx(new Date(s.original_at || s.starts_at));
+  const ws = (c.weekdays || []).slice().sort((x, y) => x - y);
+  const i = ws.indexOf(wd);
+  return n ? Math.max(0, i) % n : 0;
+};
+const pickCol = (day, label) => {
+  const i = day.dates.indexOf(label);
+  if (i >= 0) return i;
+  let last = -1;
+  const len = Math.max(day.dates.length, ...Object.values(day.hist).map((h) => (h || []).length));
+  for (let ci = 0; ci < len; ci++) if (day.dates[ci] || Object.values(day.hist).some((h) => h && h[ci])) last = ci;
+  return last + 1;
+};
+const prevOf = (day, name, col) => {
+  const h = day.hist[name] || [];
+  for (let ci = Math.min(col, h.length) - 1; ci >= 0; ci--) if (h[ci]) return { v: h[ci], date: day.dates[ci] || '' };
+  return null;
+};
+const deltaOf = (prev, cur) => {
+  const a = parseSet(prev), b = parseSet(cur);
+  if (!a || !b) return null;
+  const dw = b.w - a.w, dr = sum(b.reps) - sum(a.reps);
+  if (dw > 0) return '+' + num(dw) + ' кг';
+  if (dw === 0 && dr > 0) return '+' + dr + ' повт.';
+  return null;
+};
+
+function TrainMember({ c, initial, sessionAt, label, onChange }) {
+  const [val, setVal] = useState(initial);
+  const [di, setDi] = useState(() => pickDay(c, sessionAt, initial.days.length));
+  const day = val.days[di] || val.days[0];
+  const col = useMemo(() => (day ? pickCol(day, label) : 0), [di]);
+  useEffect(() => { onChange(c.id, val, di, col, false); }, [di]);
+  if (!day) return html`<${Empty}>У ${c.full_name} в программе нет дней. Добавь упражнения в «Программе по дням».</${Empty}>`;
+  const rows = day.rows.filter((r) => r.name);
+  const setCell = (name, v) => {
+    const copy = JSON.parse(JSON.stringify(val)), d = copy.days[di];
+    while (d.dates.length <= col) d.dates.push('');
+    if (!d.dates[col]) d.dates[col] = label;
+    if (!d.hist[name]) d.hist[name] = [];
+    d.hist[name][col] = v.trim();
+    setVal(copy); onChange(c.id, copy, di, col, true);
+  };
+  const filled = rows.filter((r) => (day.hist[r.name] || [])[col]).length;
+  return html`<div class="stack">
+    <${Chips} items=${val.days.map((d, i) => [i, d.title || 'День ' + (i + 1)])} value=${di} onChange=${setDi} />
+    <div class="row between small muted b"><span>Выполнено ${filled} из ${rows.length}</span><span>столбец «${day.dates[col] || label}»</span></div>
+    <div class="progress-line"><i style=${'width:' + (rows.length ? (filled / rows.length) * 100 : 0) + '%'}></i></div>
+    ${!rows.length && html`<${Empty}>В этом дне нет упражнений.</${Empty}>`}
+    ${rows.map((r) => {
+      const p = prevOf(day, r.name, col), cur = (day.hist[r.name] || [])[col] || '';
+      const up = p && cur && deltaOf(p.v, cur);
+      return html`<section class=${'train-ex' + (cur ? ' done-ex' : '')}>
+        <div class="row between gap"><b>${r.name}</b>${cur && html`<span class="green"><${Icon} n="check" s=${18} /></span>`}</div>
+        <span class="muted small">${p ? 'В прошлый раз: ' + p.v + (p.date ? ' · ' + p.date : '') : 'Раньше не делал'}</span>
+        <input class=${'train-in' + (up ? ' up' : '')} value=${cur} placeholder="сегодня: вес-повт/повт" aria-label=${'Сегодня: ' + r.name} onInput=${(e) => setCell(r.name, e.target.value)} />
+        ${up && html`<span class="green small b">${up}</span>`}
+      </section>`;
+    })}
+  </div>`;
+}
+
+function TTrain({ sid }) {
+  const [d, loading] = useLoad(async () => {
+    const s = await q(sb.from('sessions').select('*, clients(*)').eq('id', sid).single());
+    let ses = [s];
+    const pid = s.clients && s.clients.pair_id;
+    if (pid) ses = (await q(sb.from('sessions').select('*, clients(*)').eq('starts_at', s.starts_at))).filter((x) => x.clients && x.clients.pair_id === pid && x.status !== 'cancelled');
+    ses.sort((x, y) => String(x.clients.created_at || '').localeCompare(String(y.clients.created_at || '')) || x.clients.full_name.localeCompare(y.clients.full_name));
+    const ps = await q(sb.from('programs').select('*').in('client_id', ses.map((x) => x.client_id)));
+    return ses.map((x) => ({ s: x, c: x.clients, data: normalizeProgram((ps.find((p) => p.client_id === x.client_id) || {}).data, x.clients.days_per_week) }));
+  }, [sid]);
+  const [who, setWho] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState(null);
+  const latest = useRef({});
+  const timers = useRef({});
+  useEffect(() => () => Object.values(timers.current).forEach(clearTimeout), []);
+  const saveProg = (cid) => q(sb.from('programs').upsert({ client_id: cid, data: latest.current[cid].data, updated_at: new Date().toISOString() }));
+  const onChange = (cid, data, di, col, doSave) => {
+    latest.current[cid] = { data, di, col, dirty: doSave || (latest.current[cid] || {}).dirty };
+    if (!doSave) return;
+    clearTimeout(timers.current[cid]);
+    timers.current[cid] = setTimeout(() => saveProg(cid).catch(() => toast('Не сохранилось — проверь интернет', true)), 800);
+  };
+  if (loading || !d) return html`<div class="page"><${Top} title="Тренировка" back="/" /><${Loading} /></div>`;
+  const label = dayLabel(iso(new Date(d[0].s.starts_at)));
+  const allDone = d.every((x) => x.s.status === 'done');
+
+  const finish = async () => {
+    setBusy(true);
+    try {
+      Object.values(timers.current).forEach(clearTimeout);
+      for (const cid of Object.keys(latest.current)) if (latest.current[cid].dirty) await saveProg(cid);
+      const out = [];
+      for (const x of d) {
+        let used = x.c.package_used || 0;
+        if (x.s.status !== 'done') {
+          await q(sb.from('sessions').update({ status: 'done' }).eq('id', x.s.id));
+          used += 1;
+          await q(sb.from('clients').update({ package_used: used }).eq('id', x.c.id));
+        }
+        const L = latest.current[x.c.id];
+        const prog = L ? L.data : x.data;
+        const di = L ? L.di : pickDay(x.c, x.s, prog.days.length);
+        const day = prog.days[di];
+        let col = L && L.col != null ? L.col : null;
+        if (col === null && day) col = day.dates.indexOf(label);
+        const ups = [], rows = day ? day.rows.filter((r) => r.name) : [];
+        let filled = 0;
+        if (day && col >= 0) rows.forEach((r) => {
+          const cur = (day.hist[r.name] || [])[col];
+          if (!cur) return;
+          filled++;
+          const p = prevOf(day, r.name, col), dl = p && deltaOf(p.v, cur);
+          if (dl) ups.push([r.name, dl]);
+        });
+        out.push({ c: x.c, left: Math.max(0, (x.c.package_total || 0) - used), total: x.c.package_total || 0, ups, filled, rows: rows.length });
+      }
+      setResult(out);
+      window.scrollTo(0, 0);
+    } catch (e) { toast('Не получилось сохранить: ' + (e.message || e), true); }
+    finally { setBusy(false); }
+  };
+
+  if (result) return html`<div class="page">
+    <${Top} title="Готово" sub=${result.map((r) => r.c.full_name).join(' + ') + ' · ' + label} />
+    <div class="done-ic"><${Icon} n="check" s=${36} /></div>
+    <h2 class="tc">Тренировка проведена</h2>
+    <p class="muted tc small">Отмечено в календаре. Веса записаны в программу, в столбец «${label}».</p>
+    ${result.map((r) => html`<section class="card">
+      <h2>${r.c.full_name}</h2>
+      <div class="grid2">
+        <${Stat} label="Пакет" value=${r.total ? 'осталось ' + r.left : '—'} delta=${r.total ? 'из ' + r.total + ' тренировок' : ''} good=${r.left > 2} />
+        <${Stat} label="Прирост сегодня" value=${r.ups.length + ' из ' + r.rows} delta="упражнений ↑" good />
+      </div>
+      ${r.total && r.left <= 2 ? html`<p class="note-line">Пора продлить пакет — осталось ${r.left}.</p>` : ''}
+      ${r.ups.map(([n, dl]) => html`<div class="list-row"><span class="grow">${n}</span><b class="green">${dl}</b></div>`)}
+      ${r.filled < r.rows && html`<p class="muted small">Не заполнено упражнений: ${r.rows - r.filled}.</p>`}
+    </section>`)}
+    <${Btn} icon="home" full href="#/">На главную<//>
+  </div>`;
+
+  const cur = d[Math.min(who, d.length - 1)];
+  return html`<div class="page">
+    <${Top} title=${d.map((x) => x.c.full_name).join(' + ')} sub=${ruDate(d[0].s.starts_at, { weekday: 'long', day: 'numeric', month: 'long' }) + ' · ' + ruTime(d[0].s.starts_at)} back="/" />
+    ${allDone && html`<p class="note-line">Эта тренировка уже отмечена как проведённая. Можно поправить веса — пакет второй раз не спишется.</p>`}
+    ${d.length > 1 && html`<${Chips} items=${d.map((x, i) => [i, x.c.full_name])} value=${who} onChange=${setWho} />`}
+    ${d.map((x, i) => html`<div style=${i === Math.min(who, d.length - 1) ? '' : 'display:none'}><${TrainMember} key=${x.c.id} c=${x.c} initial=${x.data} sessionAt=${x.s} label=${label} onChange=${onChange} /></div>`)}
+    <p class="muted small">Пиши как в таблице: <b>55-10/10/10</b>. Без веса: <b>св-15/15/12</b>. Сохраняется сразу.</p>
+    <div class="train-bar"><${Btn} icon="check" full disabled=${busy} onClick=${finish}>${busy ? 'Сохраняю…' : allDone ? 'Сохранить' : 'Завершить тренировку'}<//></div>
+  </div>`;
+}
+
+// ---------- Мои свободные окошки ----------
+function TFree() {
+  const [d, loading, reload] = useLoad(async () => ({ hours: await loadHours(), clients: await q(sb.from('clients').select('id,weekdays,time,day_times,archived,is_self').eq('archived', false)) }), []);
+  const [edit, setEdit] = useState(false);
+  if (loading || !d) return html`<div class="page"><${Top} title="Свободные окошки" back="/" /><${Loading} /></div>`;
+  const H = d.hours;
+  const days = WD.map((w, di) => {
+    const busy = new Set(d.clients.filter((c) => !c.is_self && (c.weekdays || []).includes(di)).map((c) => timeFor(c, di)));
+    return { w, di, on: !!(H.days[di] && H.days[di].on), free: slotsFor(H.days[di], H.slot).filter((t) => !busy.has(t)) };
+  });
+  const total = sum(days.map((x) => x.free.length));
+  const working = days.filter((x) => x.on);
+  return html`<div class="page">
+    <${Top} title="Мои свободные окошки" sub=${'Тренировка ' + H.slot + ' мин · обед не занимается'} back="/" />
+    <section class="card"><span class="muted small b">Свободно в неделю</span><span class="big-num">${total} ${total % 10 === 1 && total % 100 !== 11 ? 'окошко' : [2, 3, 4].includes(total % 10) && ![12, 13, 14].includes(total % 100) ? 'окошка' : 'окошек'}</span></section>
+    ${!working.length ? html`<section class="card"><p class="muted">Рабочее время пока не указано — без него не понять, какие окошки свободны.</p><${Btn} icon="clock" onClick=${() => setEdit(true)}>Указать рабочее время<//></section>`
+      : html`<section class="card"><h2>По дням</h2>
+        ${working.map((x) => html`<div class="free-day"><b>${WD_LONG[x.di]}</b>
+          ${x.free.length ? html`<div class="free-times">${x.free.map((t) => html`<span>${t}</span>`)}</div>` : html`<span class="muted small">Всё занято</span>`}</div>`)}
+      </section>`}
+    <${Btn} kind="ghost" icon="clock" onClick=${() => setEdit(true)}>Изменить рабочее время и обед<//>
+    <a class="red small b" href="#/schedule">Открыть полную таблицу недели</a>
+    ${edit && html`<${HoursSheet} hours=${H} onClose=${() => setEdit(false)} onSaved=${() => { setEdit(false); reload(); }} />`}
+  </div>`;
+}
+const WD_LONG = ['Понедельник', 'Вторник', 'Среда', 'Четверг', 'Пятница', 'Суббота', 'Воскресенье'];
+
+// ---------- Оплата пакета ----------
+function PaySheet({ c, mate, onClose, onSaved }) {
+  const [amount, setAmount] = useState(String(c.package_price || ''));
+  const [n, setN] = useState(String(c.package_size || c.package_total || 12));
+  const [date, setDate] = useState(todayISO());
+  const [busy, setBusy] = useState(false);
+  const save = async () => {
+    const a = parseInt(String(amount).replace(/\D/g, '')) || 0, k = parseInt(n) || 0;
+    if (!a) { toast('Впиши сумму', true); return; }
+    setBusy(true);
+    try {
+      await q(sb.from('payments').insert({ client_id: c.id, pair_id: mate ? c.pair_id : null, paid_at: date, amount: a, sessions: k }));
+      for (const m of [c, mate].filter(Boolean)) await q(sb.from('clients').update({ package_total: left(m) + k, package_used: 0 }).eq('id', m.id));
+      toast('Оплата записана'); onSaved();
+    } catch (e) { toast('Не получилось: ' + (e.message || e), true); setBusy(false); }
+  };
+  return html`<${Sheet} title="Оплата пакета" sub=${mate ? c.full_name + ' + ' + mate.full_name : c.full_name} onClose=${onClose}>
+    <div class="grid2">
+      <${Field} label=${mate ? 'Сумма за двоих, ₩' : 'Сумма, ₩'} inputmode="numeric" value=${amount} onInput=${setAmount} />
+      <${Field} label="Тренировок в пакете" inputmode="numeric" value=${n} onInput=${setN} />
+    </div>
+    <span class="muted small">${won(parseInt(String(amount).replace(/\D/g, '')) || 0)}</span>
+    <${Field} label="Дата оплаты" type="date" value=${date} onInput=${setDate} />
+    <p class="muted small">Сейчас осталось ${left(c)}${mate ? ' у ' + c.full_name.split(' ')[0] + ' и ' + left(mate) + ' у ' + mate.full_name.split(' ')[0] : ''}. После оплаты станет ${left(c) + (parseInt(n) || 0)}${mate ? ' и ' + (left(mate) + (parseInt(n) || 0)) : ''} — неиспользованные тренировки не сгорают.</p>
+    <${Btn} icon="check" full disabled=${busy} onClick=${save}>${busy ? 'Записываю…' : 'Оплатил'}<//>
+  <//>`;
+}
+function Payments({ c, mate, reloadKey, onChanged }) {
+  const [list, loading, reload] = useLoad(() => q(c.pair_id
+    ? sb.from('payments').select('*').or('client_id.eq.' + c.id + ',pair_id.eq.' + c.pair_id).order('paid_at', { ascending: false })
+    : sb.from('payments').select('*').eq('client_id', c.id).order('paid_at', { ascending: false })), [c.id, reloadKey]);
+  const [pay, setPay] = useState(false);
+  const del = async (p) => {
+    if (!confirm('Удалить запись об оплате ' + won(p.amount) + ' от ' + ruDate(p.paid_at, { day: 'numeric', month: 'long' }) + '? Счётчик тренировок не изменится — его можно поправить в анкете.')) return;
+    await q(sb.from('payments').delete().eq('id', p.id)); reload();
+  };
+  return html`<section class="card">
+    <div class="row between"><h2>Оплата</h2><span class="muted small">${c.package_price ? 'цена ' + won(c.package_price) + (mate ? ' за двоих' : '') : 'цена не указана'}</span></div>
+    <${Btn} icon="plus" full onClick=${() => setPay(true)}>Оплатил пакет<//>
+    ${loading && !list ? html`<${Loading} />` : !(list || []).length ? html`<p class="muted small">Оплат пока нет.</p>` :
+      (list || []).slice(0, 12).map((p) => html`<div class="list-row"><div class="grow"><b>${won(p.amount)}</b><div class="muted small">${ruDate(p.paid_at, { day: 'numeric', month: 'long', year: 'numeric' })} · ${p.sessions} трен.${p.pair_id ? ' · за пару' : ''}</div></div>
+        <button type="button" class="icon-btn small-btn" aria-label="Удалить оплату" onClick=${() => del(p)}><${Icon} n="trash" s=${16} /></button></div>`)}
+    ${pay && html`<${PaySheet} c=${c} mate=${mate} onClose=${() => setPay(false)} onSaved=${() => { setPay(false); reload(); onChanged(); }} />`}
+  </section>`;
+}
+
+// ---------- Доход за месяц ----------
+function Income() {
+  const [month, setMonth] = useState(todayISO().slice(0, 8) + '01');
+  const first = new Date(month + 'T00:00:00');
+  const next = new Date(first); next.setMonth(next.getMonth() + 1);
+  const [list, loading] = useLoad(() => q(sb.from('payments').select('*, clients(full_name)').gte('paid_at', month).lt('paid_at', iso(next)).order('paid_at')), [month]);
+  const shift = (k) => { const m = new Date(first); m.setMonth(m.getMonth() + k); setMonth(iso(m).slice(0, 8) + '01'); };
+  return html`<section class="card"><h2>Доход за месяц</h2>
+    <div class="row between">
+      <button type="button" class="icon-btn" aria-label="Предыдущий месяц" onClick=${() => shift(-1)}><${Icon} n="back" /></button>
+      <b>${first.toLocaleDateString('ru-RU', { month: 'long', year: 'numeric' })}</b>
+      <button type="button" class="icon-btn" aria-label="Следующий месяц" onClick=${() => shift(1)}><${Icon} n="next" /></button>
+    </div>
+    ${loading && !list ? html`<${Loading} />` : html`
+      <span class="big-num">${won(sum((list || []).map((p) => p.amount)))}</span>
+      <span class="muted small">оплат: ${(list || []).length}</span>
+      ${(list || []).map((p) => html`<div class="list-row"><div class="grow"><b>${(p.clients && p.clients.full_name) || '—'}${p.pair_id ? ' (пара)' : ''}</b><div class="muted small">${ruDate(p.paid_at, { day: 'numeric', month: 'long' })} · ${p.sessions} трен.</div></div><b>${won(p.amount)}</b></div>`)}`}
+  </section>`;
 }
