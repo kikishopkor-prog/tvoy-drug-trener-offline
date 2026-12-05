@@ -52,13 +52,14 @@ export function TrainerApp({ route, onLogout }) {
   else if (a === 'client' && c === 'diary') { page = html`<${TClientSection} id=${b} kind="diary" />`; active = '/clients'; }
   else if (a === 'client' && c === 'notes') { page = html`<${TNotes} id=${b} />`; active = '/clients'; }
   else if (a === 'pair') { page = html`<${TPair} pid=${b} />`; active = '/clients'; wide = true; }
-  else if (a === 'calendar') { page = html`<${TCalendar} />`; active = '/calendar'; }
+  else if (a === 'calendar') { page = html`<${TCalendar} />`; active = '/calendar'; wide = true; }
   else if (a === 'schedule') { page = html`<${TSchedule} />`; wide = true; }
   else if (a === 'templates') { page = html`<${TTemplates} />`; active = '/templates'; }
   else if (a === 'template') { page = html`<${TTemplate} id=${b} />`; active = '/templates'; wide = true; }
   else if (a === 'library') { page = html`<${TLibrary} />`; active = '/templates'; }
   else if (a === 'materials') { page = html`<div class="page"><${Top} title="Материалы" sub="Методички для учеников" /><${MaterialsView} trainer /></div>`; active = '/materials'; }
   else if (a === 'settings') page = html`<${TSettings} onLogout=${onLogout} />`;
+  else if (a === 'me') page = html`<${TMe} />`;
   else page = html`<div class="page"><${Top} title="Страница не найдена" back="/" /></div>`;
   return html`<div class=${'shell' + (wide ? ' wide' : '')}><${Nav} items=${TNAV} active=${active} /><main class="main" key=${route}>${page}</main></div>`;
 }
@@ -74,7 +75,7 @@ function THome() {
     const g = groups.find((x) => x.key === key);
     if (g) g.items.push(s); else groups.push({ key, items: [s] });
   });
-  const tiles = [['Ученики', '/clients', 'users'], ['Моё расписание', '/schedule', 'clock'], ['База упражнений', '/library', 'dumb'], ['Шаблоны программ', '/templates', 'note'], ['Календарь', '/calendar', 'cal'], ['Материалы', '/materials', 'book'], ['Настройки', '/settings', 'sliders']];
+  const tiles = [['Мой раздел', '/me', 'chart'], ['Ученики', '/clients', 'users'], ['Моё расписание', '/schedule', 'clock'], ['База упражнений', '/library', 'dumb'], ['Шаблоны программ', '/templates', 'note'], ['Календарь', '/calendar', 'cal'], ['Материалы', '/materials', 'book'], ['Настройки', '/settings', 'sliders']];
   return html`<div class="page">
     <${Top} title="Привет, Антон" sub=${ruDate(todayISO(), { weekday: 'long', day: 'numeric', month: 'long' })} />
     <section class="card">
@@ -96,7 +97,7 @@ function TClients() {
   const [list, loading] = useLoad(() => q(sb.from('clients').select('*').order('full_name')), []);
   const [tab, setTab] = useState('active');
   const [s, setS] = useState('');
-  const all = list || [];
+  const all = (list || []).filter((c) => !c.is_self);
   const filtered = all.filter((c) => (tab === 'archive' ? c.archived : !c.archived) && (!s || c.full_name.toLowerCase().includes(s.toLowerCase())));
   const pairs = {};
   all.filter((c) => !c.archived && c.pair_id).forEach((c) => { (pairs[c.pair_id] = pairs[c.pair_id] || []).push(c); });
@@ -126,7 +127,7 @@ function TClientForm({ id }) {
   const isNew = !id;
   const [data, loading] = useLoad(async () => {
     const [clients, hours, templates] = await Promise.all([
-      q(sb.from('clients').select('*').eq('archived', false).order('full_name')),
+      q(sb.from('clients').select('*').eq('archived', false).order('full_name')).then((l) => l.filter((c) => !c.is_self)),
       loadHours(),
       q(sb.from('templates').select('id,title,days_per_week,data').order('title')),
     ]);
@@ -216,14 +217,14 @@ function TClientForm({ id }) {
       </div>
       <label class="check"><input type="checkbox" checked=${f.active} onChange=${(e) => set('active')(e.target.checked)} /> Доступ ученика к приложению включён</label>
     </section>
-    <section class="card"><h2>Пара</h2>
+    ${!(data.me && data.me.is_self) && html`<section class="card"><h2>Пара</h2>
       <select class="select" value=${f.partner} onChange=${(e) => set('partner')(e.target.value)} aria-label="Занимается в паре с">
         <option value="">Занимается один</option>
         ${data.clients.filter((c) => c.id !== id).map((c) => html`<option value=${c.id}>${c.full_name}</option>`)}
       </select>
       ${partner && html`<p class="muted small">Окошко общее, программы у каждого свои.</p>
         <${Btn} kind="ghost" icon="clock" onClick=${usePartnerSlot}>Взять дни и время партнёра (${schedText(partner)})<//>`}
-    </section>
+    </section>`}
     <section class="card"><h2>Сколько дней в неделю</h2>
       <${Chips} items=${[1, 2, 3, 4, 5].map((n) => [n, n + ' ' + (n === 1 ? 'день' : n < 5 ? 'дня' : 'дней')])} value=${f.days_per_week} onChange=${(n) => setF({ ...f, days_per_week: n, weekdays: f.weekdays.slice(0, n) })} wrap />
     </section>
@@ -251,7 +252,7 @@ function TClientForm({ id }) {
         <${Field} label="Углеводы" unit="г" inputmode="numeric" value=${f.c} onInput=${set('c')} />
       </div><p class="muted small">Ученик видит норму в дневнике, но не может её изменить.</p></section>
     <${Btn} icon="check" full disabled=${busy} onClick=${save}>${busy ? 'Сохраняю…' : 'Сохранить ученика'}<//>
-    ${!isNew && data.me && (data.me.archived ? html`<${Btn} kind="ghost" icon="archive" full onClick=${() => archive(false)}>Вернуть из архива<//>` : html`<${Btn} kind="ghost" icon="archive" full onClick=${() => archive(true)}>Перенести в архив<//>`)}
+    ${!isNew && data.me && !data.me.is_self && (data.me.archived ? html`<${Btn} kind="ghost" icon="archive" full onClick=${() => archive(false)}>Вернуть из архива<//>` : html`<${Btn} kind="ghost" icon="archive" full onClick=${() => archive(true)}>Перенести в архив<//>`)}
     ${f.email && html`<p class="muted small">Как ученику войти: открыть сайт приложения → «Регистрация» → указать этот e-mail (${f.email}) и придумать пароль.</p>`}
   </div>`;
 }
@@ -275,19 +276,19 @@ function TProfile({ id }) {
   const st = (label, k, unit, upGood) => { const s = ser(k); if (!s.length) return html`<${Stat} label=${label} value="—" />`; const dd = s[s.length - 1] - s[0]; return html`<${Stat} label=${label} value=${num(s[s.length - 1]) + ' ' + unit} delta=${s.length > 1 ? (dd > 0 ? '+' : dd < 0 ? '−' : '±') + num(Math.abs(dd)) + ' ' + unit + ' с начала' : ''} good=${upGood ? dd > 0 : dd <= 0} />`; };
   const links = [['Программа по дням', '/program', 'dumb'], ['Замеры, InBody, фото', '/progress', 'chart'], ['Питание и активность', '/diary', 'pen'], ['Заметки (только для тебя)', '/notes', 'note'], ['Анкета и настройки', '/edit', 'sliders']];
   return html`<div class="page">
-    <${Top} title=${c.full_name} sub=${(c.goal || 'Цель не указана') + (c.start_date ? ' · с ' + ruDate(c.start_date, { day: 'numeric', month: 'long', year: 'numeric' }) : '')} back="/clients"
+    <${Top} title=${c.is_self ? 'Мой раздел' : c.full_name} sub=${(c.goal || 'Цель не указана') + (c.start_date ? ' · с ' + ruDate(c.start_date, { day: 'numeric', month: 'long', year: 'numeric' }) : '')} back=${c.is_self ? '/' : '/clients'}
       right=${html`<a class="icon-btn" href=${'#/client/' + id + '/edit'} aria-label="Настроить"><${Icon} n="sliders" /></a>`} />
-    ${(c.archived || !c.active || !c.user_id) && html`<p class="note-line">${c.archived ? 'Ученик в архиве. ' : ''}${!c.active ? 'Доступ к приложению выключен. ' : ''}${!c.user_id ? 'Ученик ещё не зарегистрировался' + (c.email ? ' (' + c.email + ')' : ' — укажи его e-mail в анкете') + '.' : ''}</p>`}
+    ${!c.is_self && (c.archived || !c.active || !c.user_id) && html`<p class="note-line">${c.archived ? 'Ученик в архиве. ' : ''}${!c.active ? 'Доступ к приложению выключен. ' : ''}${!c.user_id ? 'Ученик ещё не зарегистрировался' + (c.email ? ' (' + c.email + ')' : ' — укажи его e-mail в анкете') + '.' : ''}</p>`}
     <div class="grid2">${st('Вес', 'Вес', 'кг')}${st('Талия', 'Талия', 'см')}${st('Жир (InBody)', 'Жир, %', '%')}${st('Мышцы (InBody)', 'Мышцы', 'кг', true)}</div>
     <section class="card"><h2>Расписание</h2>
       <b>${schedText(c)}</b>
       <span class="muted small">${c.days_per_week} дн. в неделю${next ? ' · следующая: ' + ruDate(next.starts_at, { weekday: 'short', day: 'numeric', month: 'long' }) + ', ' + ruTime(next.starts_at) : ''}</span>
-      <${Bar} label=${'Пакет: проведено ' + c.package_used + ' из ' + c.package_total} value=${'осталось ' + left(c)} pct=${c.package_total ? (c.package_used / c.package_total) * 100 : 0} />
+      ${!c.is_self && html`<${Bar} label=${'Пакет: проведено ' + c.package_used + ' из ' + c.package_total} value=${'осталось ' + left(c)} pct=${c.package_total ? (c.package_used / c.package_total) * 100 : 0} />`}
       ${mate && html`<a class="list-row link" href=${'#/pair/' + c.pair_id}><div class="grow"><b>В паре с: ${mate.full_name}</b><div class="muted small">Окошко общее, программы у каждого свои</div></div><${Icon} n="next" /></a>`}
     </section>
     <section class="card">${links.map(([t, p, i]) => html`<a class="list-row link" href=${'#/client/' + id + p}><span class="tile-ic"><${Icon} n=${i} /></span><b class="grow">${t}</b><${Icon} n="next" /></a>`)}</section>
     <section class="card"><h2>Норма питания</h2>
-      <div class="grid4">${[['Ккал', c.norm.kcal], ['Белки', c.norm.p + ' г'], ['Жиры', c.norm.f + ' г'], ['Углев.', c.norm.c + ' г']].map(([l, v]) => html`<div class="mini dark"><span class="muted small">${l}</span><b>${v ?? '—'}</b></div>`)}</div>
+      <div class="grid4">${[['Ккал', (c.norm || {}).kcal], ['Белки', ((c.norm || {}).p ?? '—') + ' г'], ['Жиры', ((c.norm || {}).f ?? '—') + ' г'], ['Углев.', ((c.norm || {}).c ?? '—') + ' г']].map(([l, v]) => html`<div class="mini dark"><span class="muted small">${l}</span><b>${v ?? '—'}</b></div>`)}</div>
     </section>
   </div>`;
 }
@@ -390,12 +391,16 @@ function TNotes({ id }) {
 // ---------- Календарь ----------
 const STATUS = { planned: ['Запланирована', ''], done: ['Проведена', 'green-bg'], cancelled: ['Отменена', ''], missed: ['Пропущена', 'red-bg'] };
 function TCalendar() {
-  const [from, setFrom] = useState(addDays(todayISO(), -7));
-  const to = addDays(from, 35);
+  const today = todayISO();
+  const [month, setMonth] = useState(today.slice(0, 8) + '01');
+  const [sel, setSel] = useState(today);
+  const first = new Date(month + 'T00:00:00');
+  const gridStart = addDays(month, -wdIdx(first));
+  const gridEnd = addDays(gridStart, 42);
   const [d, loading, reload] = useLoad(async () => ({
-    ses: await q(sb.from('sessions').select('*, clients(full_name, package_used, package_total)').gte('starts_at', new Date(from + 'T00:00:00').toISOString()).lt('starts_at', new Date(to + 'T00:00:00').toISOString()).order('starts_at')),
+    ses: await q(sb.from('sessions').select('*, clients(full_name, pair_id, package_used, package_total)').gte('starts_at', new Date(gridStart + 'T00:00:00').toISOString()).lt('starts_at', new Date(gridEnd + 'T00:00:00').toISOString()).order('starts_at')),
     clients: await q(sb.from('clients').select('*').eq('archived', false).order('full_name')),
-  }), [from]);
+  }), [month]);
   const [who, setWho] = useState('');
   const [move, setMove] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -420,37 +425,67 @@ function TCalendar() {
     } finally { setBusy(false); }
   };
   const setStatus = async (s, status) => {
-    const was = s.status;
+    const was = s.status || 'planned';
     await q(sb.from('sessions').update({ status }).eq('id', s.id));
     const delta = (status === 'done' ? 1 : 0) - (was === 'done' ? 1 : 0);
-    if (delta) await q(sb.from('clients').update({ package_used: Math.max(0, (s.clients.package_used || 0) + delta) }).eq('id', s.client_id));
+    if (delta && s.clients) await q(sb.from('clients').update({ package_used: Math.max(0, (s.clients.package_used || 0) + delta) }).eq('id', s.client_id));
     reload();
   };
   if (loading && !d) return html`<div class="page"><${Top} title="Календарь" /><${Loading} /></div>`;
   const list = d.ses.filter((s) => !who || s.client_id === who);
+  // по дням; пары в одно время — одной строкой
   const byDay = {};
-  list.forEach((s) => { const k = iso(new Date(s.starts_at)); (byDay[k] = byDay[k] || []).push(s); });
+  list.forEach((s) => {
+    const k = iso(new Date(s.starts_at));
+    const day = (byDay[k] = byDay[k] || []);
+    const pid = s.clients && s.clients.pair_id;
+    const g = day.find((x) => x.at === s.starts_at && pid && x.pid === pid);
+    if (g) g.items.push(s); else day.push({ at: s.starts_at, pid, items: [s] });
+  });
+  const firstName = (s) => ((s.clients && s.clients.full_name) || '').split(' ')[0];
+  const evStatus = (g) => (g.items.every((s) => s.status === 'cancelled') ? 'cancelled' : g.items.some((s) => s.status === 'missed') ? 'missed' : g.items.every((s) => s.status === 'done') ? 'done' : 'planned');
+  const cells = [];
+  for (let i = 0; i < 42; i++) cells.push(addDays(gridStart, i));
+  const selItems = (byDay[sel] || []).flatMap((g) => g.items);
+  const shiftMonth = (n) => { const m = new Date(first); m.setMonth(m.getMonth() + n); const mi = iso(m).slice(0, 8) + '01'; setMonth(mi); };
   return html`<div class="page">
-    <${Top} title="Календарь" sub=${ruDate(from, { day: 'numeric', month: 'long' }) + ' — ' + ruDate(addDays(to, -1), { day: 'numeric', month: 'long' })} />
-    <div class="row wrap gap">
-      <${Btn} kind="ghost" icon="back" onClick=${() => setFrom(addDays(from, -28))}>Раньше<//>
-      <${Btn} kind="ghost" icon="next" onClick=${() => setFrom(addDays(from, 28))}>Позже<//>
-      <${Btn} icon="plus" disabled=${busy} onClick=${fill}>${busy ? 'Заполняю…' : 'Заполнить на 4 недели'}<//>
+    <${Top} title="Календарь" right=${html`<button type="button" class="btn ghost" onClick=${() => { setMonth(today.slice(0, 8) + '01'); setSel(today); }}>Сегодня</button>`} />
+    <div class="row between">
+      <button type="button" class="icon-btn" aria-label="Предыдущий месяц" onClick=${() => shiftMonth(-1)}><${Icon} n="back" /></button>
+      <h2 class="cal-title">${first.toLocaleDateString('ru-RU', { month: 'long', year: 'numeric' })}</h2>
+      <button type="button" class="icon-btn" aria-label="Следующий месяц" onClick=${() => shiftMonth(1)}><${Icon} n="next" /></button>
     </div>
-    <p class="muted small">«Заполнить» создаёт тренировки по дням и времени из анкет учеников. Уже созданные и перенесённые не дублируются.</p>
-    <select class="select" value=${who} onChange=${(e) => setWho(e.target.value)} aria-label="Ученик"><option value="">Все ученики</option>${d.clients.map((c) => html`<option value=${c.id}>${c.full_name}</option>`)}</select>
-    ${!Object.keys(byDay).length && html`<${Empty}>В этом периоде тренировок нет</${Empty}>`}
-    ${Object.entries(byDay).map(([day, items]) => html`<section class=${'card' + (day === todayISO() ? ' today' : '')}>
-      <h2>${ruDate(day, { weekday: 'long', day: 'numeric', month: 'long' })}${day === todayISO() ? ' · сегодня' : ''}</h2>
-      ${items.map((s) => html`<div class="session">
+    <div class="cal">
+      ${WD.map((w) => html`<div class="cal-wd">${w}</div>`)}
+      ${cells.map((day) => {
+        const gs = byDay[day] || [], out = day.slice(0, 7) !== month.slice(0, 7);
+        return html`<button type="button" class=${'cal-cell' + (out ? ' out' : '') + (day === sel ? ' sel' : '')} onClick=${() => setSel(day)} aria-label=${ruDate(day, { day: 'numeric', month: 'long' }) + ', тренировок: ' + gs.length}>
+          <span class=${'cal-num' + (day === today ? ' today' : '')}>${new Date(day + 'T00:00:00').getDate()}</span>
+          ${gs.slice(0, 4).map((g) => html`<span class=${'ev ' + evStatus(g)}><b class="ev-time">${ruTime(g.at)}</b> ${g.items.map(firstName).join('+')}</span>`)}
+          ${gs.length > 4 && html`<span class="ev more">ещё ${gs.length - 4}</span>`}
+        </button>`;
+      })}
+    </div>
+    <div class="row wrap gap small muted">
+      <span><i class="dot planned"></i>запланирована</span><span><i class="dot done"></i>проведена</span><span><i class="dot missed"></i>пропущена</span><span><i class="dot cancelled"></i>отменена</span>
+    </div>
+    <section class="card">
+      <h2>${ruDate(sel, { weekday: 'long', day: 'numeric', month: 'long' })}${sel === today ? ' · сегодня' : ''}</h2>
+      ${!selItems.length && html`<${Empty}>Тренировок нет</${Empty}>`}
+      ${selItems.map((s) => html`<div class="session">
         <div class="row gap"><b class="time">${ruTime(s.starts_at)}</b><div class="grow"><b>${s.clients && s.clients.full_name}</b>
           ${s.original_at && html`<div class="muted small">перенесена с ${ruDate(s.original_at, { day: 'numeric', month: 'short' })}, ${ruTime(s.original_at)}</div>`}</div>
           <span class=${'badge ' + STATUS[s.status || 'planned'][1]}>${STATUS[s.status || 'planned'][0]}</span></div>
         <div class="chips wrap">
-          ${['done', 'missed', 'cancelled', 'planned'].filter((x) => x !== s.status).map((x) => html`<button type="button" class="chip" onClick=${() => setStatus(s, x)}>${x === 'planned' ? 'Вернуть в план' : STATUS[x][0]}</button>`)}
+          ${['done', 'missed', 'cancelled', 'planned'].filter((x) => x !== (s.status || 'planned')).map((x) => html`<button type="button" class="chip" onClick=${() => setStatus(s, x)}>${x === 'planned' ? 'Вернуть в план' : STATUS[x][0]}</button>`)}
           <button type="button" class="chip on" onClick=${() => setMove(s)}>Перенести</button>
         </div></div>`)}
-    </section>`)}
+    </section>
+    <div class="row wrap gap">
+      <select class="select grow-select" value=${who} onChange=${(e) => setWho(e.target.value)} aria-label="Ученик"><option value="">Все ученики</option>${d.clients.map((c) => html`<option value=${c.id}>${c.full_name}</option>`)}</select>
+      <${Btn} icon="plus" disabled=${busy} onClick=${fill}>${busy ? 'Заполняю…' : 'Заполнить на 4 недели'}<//>
+    </div>
+    <p class="muted small">«Заполнить» создаёт тренировки по дням и времени из анкет учеников. Уже созданные и перенесённые не дублируются.</p>
     ${move && html`<${MoveSheet} s=${move} onClose=${() => setMove(null)} onSaved=${() => { setMove(null); reload(); }} />`}
   </div>`;
 }
@@ -620,5 +655,28 @@ function TSettings({ onLogout }) {
       <p class="muted small">Скачивает все данные (учеников, программы, замеры, дневники, заметки, расписание) одним файлом. Делай раз в неделю и храни, например, на Google Диске. Фото и PDF хранятся в Supabase отдельно.</p>
       <${Btn} icon="download" disabled=${busy} onClick=${exportAll}>${busy ? 'Собираю…' : 'Скачать резервную копию'}<//></section>
     <section class="card"><h2>Аккаунт</h2><${Btn} kind="ghost" icon="out" onClick=${onLogout}>Выйти<//></section>
+  </div>`;
+}
+
+// ---------- Мой раздел (тренер как ученик, отдельно от списка) ----------
+function TMe() {
+  const [me, loading, reload] = useLoad(async () => (await q(sb.from('clients').select('*').eq('is_self', true).limit(1)))[0] || null, []);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { if (me) go('/client/' + me.id); }, [me]);
+  const create = async () => {
+    setBusy(true);
+    try {
+      const c = await q(sb.from('clients').insert({ full_name: 'Антон', is_self: true, days_per_week: 3, weekdays: [], package_total: 0, norm: { kcal: 2400, p: 150, f: 75, c: 270 } }).select().single());
+      await q(sb.from('programs').insert({ client_id: c.id, data: normalizeProgram({ days: [] }, 3) }));
+      go('/client/' + c.id);
+    } finally { setBusy(false); }
+  };
+  if (loading || me) return html`<div class="page"><${Top} title="Мой раздел" back="/" /><${Loading} /></div>`;
+  return html`<div class="page">
+    <${Top} title="Мой раздел" back="/" />
+    <section class="card"><h2>Твоя программа и прогресс</h2>
+      <p class="muted">Здесь будет твоя программа по дням, замеры, InBody, фото и питание — как у учеников, но отдельно от них: в списке учеников и в счётчиках тебя не будет.</p>
+      <${Btn} icon="plus" disabled=${busy} onClick=${create}>${busy ? 'Создаю…' : 'Создать мой раздел'}<//>
+    </section>
   </div>`;
 }
