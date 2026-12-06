@@ -238,3 +238,9 @@ div.ex-name { padding: 8px 10px; }
 .free-times span { padding: 8px 12px; border-radius: 999px; background: var(--s2); font-weight: 700; font-size: 14px; }
 .big-num { font-size: 32px; font-weight: 800; }
 .tc { text-align: center; margin: 0; }
+.stat-label { font-size: 13px; color: var(--muted); font-weight: 600; line-height: 1.3; }
+.stat .stat-value { font-size: 24px; }
+.legend { display: flex; flex-wrap: wrap; gap: 6px; }
+.leg { display: inline-flex; align-items: center; gap: 6px; min-height: 34px; padding: 0 12px; border-radius: 999px; background: var(--s2); border: 1px solid transparent; color: #fff; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
+.leg i { width: 10px; height: 10px; border-radius: 10px; display: block; }
+.leg.off { background: transparent; border: 1px dashed #404040; color: var(--muted); }
