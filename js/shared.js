@@ -1,38 +1,51 @@
 // Разделы, общие для тренера и ученика: прогресс, фото, дневник, материалы
 import {
   html, useState, useEffect, useMemo, sb, q, toast, useLoad, Icon, Chips, Sheet, Field, Btn, Stat, Loading, Empty,
-  LineChart, Bars, BODY_FIELDS, INBODY_FIELDS, unitOf, MAT_CATS, todayISO, addDays, ruDate, num, toNum, big,
+  LineChart, Bars, BODY_FIELDS, INBODY_FIELDS, unitOf, MAT_CATS, todayISO, addDays, ruDate, num, toNum, big, sum, parseSet, loadExercises,
 } from './lib.js';
 
 const UP_GOOD = ['Мышцы', 'Бицепс', 'Плечи'];
+const DOWN_GOOD = ['Талия', 'Жир, %'];
+const LINE_COLORS = ['#fb2c36', '#f5f5f5', '#a78bfa', '#f59e0b', '#38bdf8', '#34d399', '#f472b6', '#facc15', '#94a3b8'];
+const GROUP_COLORS = { 'Ноги и ягодицы': '#f59e0b', 'Спина': '#f5f5f5', 'Грудь': '#fb2c36', 'Плечи': '#38bdf8', 'Руки': '#34d399', 'Пресс': '#a78bfa', 'Другое': '#94a3b8' };
+const MAIN_BODY = ['Вес', 'Талия', 'Ягодицы', 'Бедро', 'Грудь'];
+const sgn = (x, d = 1) => (x > 0 ? '+' : x < 0 ? '−' : '') + String(Math.round(Math.abs(x) * 10 ** d) / 10 ** d).replace('.', ',');
+const fx = (x) => String(Math.round(x * 100) / 100).replace('.', ',');
+const median = (a) => { const b = a.slice().sort((x, y) => x - y), m = b.length >> 1; return b.length % 2 ? b[m] : (b[m - 1] + b[m]) / 2; };
 
-// ---------- Замеры и InBody ----------
+// Несколько линий на одном графике (значения в %)
+function MultiChart({ series, labels, label }) {
+  const all = series.flatMap((s) => s.v.filter((v) => v != null));
+  if (!all.length || labels.length < 2) return html`<${Empty}>Для графика нужно хотя бы два замера</${Empty}>`;
+  const W = 600, H = 240, L = 54, hi = Math.max(0, ...all), lo = Math.min(0, ...all), rg = hi - lo || 1;
+  const X = (i) => L + (i * (W - L - 14)) / (labels.length - 1), Y = (v) => 14 + ((hi - v) / rg) * (H - 46);
+  const ticks = [...new Set([hi, 0, lo].map((t) => Math.round(t * 10) / 10))];
+  const step = Math.ceil(labels.length / 6);
+  return html`<svg class="chart" viewBox=${`0 0 ${W} ${H}`} role="img" aria-label=${label}>
+    ${ticks.map((t) => html`<g><line x1=${L} x2=${W} y1=${Y(t)} y2=${Y(t)} class="grid" /><text x=${L - 8} y=${Y(t) + 4} class="axis" text-anchor="end">${sgn(t) + '%'}</text></g>`)}
+    ${series.map((s) => { const pts = s.v.map((v, i) => (v == null ? null : [X(i), Y(v)])).filter(Boolean);
+      return html`<g><polyline points=${pts.map((p) => p.join(',')).join(' ')} fill="none" stroke=${s.c} stroke-width="3" stroke-linejoin="round" stroke-linecap="round" />
+        ${pts.length < 40 && pts.map((p) => html`<circle cx=${p[0]} cy=${p[1]} r="4" fill=${s.c} />`)}</g>`; })}
+    ${labels.map((l, i) => (i % step === 0 || i === labels.length - 1) && html`<text x=${X(i)} y=${H - 6} class="axis" text-anchor=${i === labels.length - 1 ? 'end' : 'middle'}>${l}</text>`)}
+  </svg>`;
+}
+function Legend({ items, off, onToggle }) {
+  return html`<div class="legend">${items.map(([name, color]) => html`<button type="button" class=${'leg' + (off && off.has(name) ? ' off' : '')} aria-pressed=${!(off && off.has(name))} onClick=${() => onToggle && onToggle(name)}>
+    <i style=${'background:' + (off && off.has(name) ? '#525252' : color)}></i>${name}</button>`)}</div>`;
+}
+
+// ---------- Прогресс: замеры, рабочие веса, InBody ----------
 export function ProgressView({ clientId, canDelete }) {
   const [rows, loading, reload] = useLoad(() => q(sb.from('measurements').select('*').eq('client_id', clientId).order('date')), [clientId]);
-  const [mode, setMode] = useState('Вес');
-  const [sub, setSub] = useState(null);
+  const [tab, setTab] = useState('body');
   const [form, setForm] = useState(false);
   if (loading && !rows) return html`<${Loading} />`;
   const list = rows || [];
-  const subs = mode === 'Вес' ? ['Вес'] : mode === 'Замеры' ? BODY_FIELDS.filter((f) => f !== 'Вес') : INBODY_FIELDS;
-  const cur = subs.includes(sub) ? sub : (mode === 'Замеры' ? 'Талия' : subs[0]);
-  const series = list.filter((m) => (mode === 'Вес' ? true : m.kind === (mode === 'Замеры' ? 'body' : 'inbody')) && toNum(m.vals[cur]) !== null)
-    .map((m) => ({ date: m.date, v: toNum(m.vals[cur]) }));
-  const vals = series.map((s) => s.v), u = unitOf(cur);
-  const d = vals.length > 1 ? vals[vals.length - 1] - vals[0] : 0;
-  const good = UP_GOOD.includes(cur) ? d > 0 : d < 0;
   return html`<div class="stack">
-    <section class="card">
-      <h2>Графики</h2>
-      <${Chips} items=${['Вес', 'Замеры', 'InBody']} value=${mode} onChange=${(m) => { setMode(m); setSub(null); }} />
-      ${subs.length > 1 && html`<${Chips} items=${subs} value=${cur} onChange=${setSub} />`}
-      ${vals.length > 0 && html`<div class="row between"><span class="muted small b">${cur}</span>
-        ${vals.length > 1 && html`<span class=${'small b ' + (d === 0 ? 'muted' : good ? 'green' : 'red')}>${(d > 0 ? '+' : d < 0 ? '−' : '±') + num(Math.abs(d)) + ' ' + u} с ${ruDate(series[0].date)}</span>`}</div>
-      <div class="big-num">${num(vals[vals.length - 1])} ${u}</div>`}
-      <${LineChart} values=${vals} labels=${series.map((s) => ruDate(s.date))} label=${'График: ' + cur} />
-      <${Btn} icon="plus" full onClick=${() => setForm(true)}>Внести замеры или InBody<//>
-    </section>
-    <section class="card">
+    <${Chips} items=${[['body', 'Замеры'], ['weights', 'Рабочие веса'], ['inbody', 'InBody']]} value=${tab} onChange=${setTab} />
+    ${tab === 'weights' ? html`<${WeightsProgress} clientId=${clientId} />` : html`<${MeasureProgress} list=${list} kind=${tab} />`}
+    ${tab !== 'weights' && html`<${Btn} icon="plus" full onClick=${() => setForm(true)}>Внести замеры или InBody<//>`}
+    ${tab !== 'weights' && html`<section class="card">
       <h2>История</h2>
       ${!list.length && html`<${Empty}>Замеров пока нет</${Empty}>`}
       ${list.slice().reverse().slice(0, 30).map((m) => html`<div class="list-row">
@@ -40,8 +53,134 @@ export function ProgressView({ clientId, canDelete }) {
           <div class="muted small">${Object.entries(m.vals).map(([k, v]) => k + ' ' + String(v).replace('.', ',')).join(' · ')}</div></div>
         ${canDelete && html`<button type="button" class="icon-btn" aria-label="Удалить замер" onClick=${async () => { if (confirm('Удалить этот замер?')) { await q(sb.from('measurements').delete().eq('id', m.id)); reload(); } }}><${Icon} n="trash" s=${18} /></button>`}
       </div>`)}
-    </section>
+    </section>`}
     ${form && html`<${MeasureForm} clientId=${clientId} last=${list} onClose=${() => setForm(false)} onSaved=${() => { setForm(false); reload(); }} />`}
+  </div>`;
+}
+
+function MeasureProgress({ list, kind }) {
+  const fields = kind === 'body' ? BODY_FIELDS : INBODY_FIELDS;
+  const [off, setOff] = useState(() => new Set(kind === 'body' ? BODY_FIELDS.filter((f) => !MAIN_BODY.includes(f)) : []));
+  // Вес берём и из замеров, и из InBody; остальное — только из своего вида
+  const src = list.filter((m) => fields.some((f) => toNum(m.vals[f]) !== null && (m.kind === kind || f === 'Вес')));
+  const dates = [...new Set(src.map((m) => m.date))].sort();
+  const valAt = (f, d) => { const ms = src.filter((m) => m.date === d && (m.kind === kind || f === 'Вес')); for (const m of ms) { const x = toNum(m.vals[f]); if (x !== null) return x; } return null; };
+  const stats = fields.map((f, i) => {
+    const vals = dates.map((d) => valAt(f, d)), have = vals.filter((v) => v !== null);
+    if (!have.length) return null;
+    const first = have[0], last = have[have.length - 1], dd = last - first, dp = first ? (dd / first) * 100 : 0;
+    const good = UP_GOOD.includes(f) ? 1 : DOWN_GOOD.includes(f) ? -1 : 0;
+    const cls = Math.abs(dd) < 0.001 || !good ? '' : dd * good > 0 ? 'green' : 'red';
+    return { f, c: LINE_COLORS[i % LINE_COLORS.length], v: vals.map((v) => (v === null || !first ? null : ((v - first) / first) * 100)), first, last, dd, dp, cls, n: have.length };
+  }).filter(Boolean);
+  if (!stats.length) return html`<section class="card"><${Empty}>${kind === 'body' ? 'Замеров пока нет. Нажми «Внести замеры», и здесь появится общий график.' : 'Данных InBody пока нет.'}</${Empty}></section>`;
+  const tiles = (kind === 'body' ? ['Талия', 'Вес'] : ['Жир, %', 'Мышцы']).map((f) => stats.find((s) => s.f === f && s.n > 1)).filter(Boolean);
+  const toggle = (f) => { const n = new Set(off); n.has(f) ? n.delete(f) : n.add(f); setOff(n); };
+  return html`<div class="stack">
+    ${tiles.length > 0 && html`<div class="grid2">${tiles.map((s) => html`<div class="stat"><span class="stat-label">${s.f}</span><b class=${'stat-value ' + s.cls}>${sgn(s.dd) + ' ' + unitOf(s.f)}</b><span class="muted small">с ${ruDate(dates[0])}</span></div>`)}</div>`}
+    <section class="card">
+      <h2>${kind === 'body' ? 'Вес и замеры' : 'InBody'}, % от первого</h2>
+      <${MultiChart} series=${stats.filter((s) => !off.has(s.f))} labels=${dates.map((d) => ruDate(d))} label="Общий график замеров" />
+      <${Legend} items=${stats.map((s) => [s.f, s.c])} off=${off} onToggle=${toggle} />
+      <span class="muted small">Нажми на название, чтобы показать или скрыть линию.</span>
+    </section>
+    <section class="card"><h2>Было → стало</h2>
+      ${stats.map((s) => html`<div class="list-row"><div class="grow"><b>${s.f}</b><div class="muted small">${fx(s.first)} → ${fx(s.last)} ${unitOf(s.f)}${s.n > 1 ? ' · ' + sgn(s.dd, 2) + ' ' + unitOf(s.f) : ' · один замер'}</div></div>
+        <b class=${s.cls}>${s.n > 1 ? sgn(s.dp) + '%' : '—'}</b></div>`)}
+    </section>
+  </div>`;
+}
+
+// ---------- Рост рабочих весов ----------
+const MONTHS = { янв: 0, фев: 1, мар: 2, апр: 3, мая: 4, май: 4, июн: 5, июл: 6, авг: 7, сен: 8, окт: 9, ноя: 10, дек: 11 };
+function colKey(label) {
+  const t = String(label || '').toLowerCase();
+  let m = t.match(/нед\D*(\d+)/);
+  if (m) return +m[1];
+  m = t.match(/(\d{1,2})\s*([а-яё]{3})/);
+  if (m && MONTHS[m[2]] !== undefined) return 1000 + MONTHS[m[2]] * 31 + +m[1];
+  m = t.match(/(\d{1,2})[./](\d{1,2})/);
+  if (m) return 1000 + (+m[2] - 1) * 31 + +m[1];
+  return null;
+}
+export function weightsProgress(program, exercises) {
+  const grp = {}; (exercises || []).forEach((e) => { grp[e.name] = e.grp; });
+  const ex = {}, labelOf = {};
+  ((program && program.days) || []).forEach((day) => {
+    const dates = day.dates || [];
+    let prevKey = 0;
+    const keys = dates.map((l) => { const k = colKey(l); prevKey = k === null ? prevKey + 0.01 : k; return prevKey; });
+    keys.forEach((k, i) => { if (!labelOf[k]) labelOf[k] = dates[i] || ''; });
+    Object.entries(day.hist || {}).forEach(([name, cells]) => {
+      (cells || []).forEach((cell, i) => {
+        if (i >= keys.length) return;
+        const p = parseSet(cell);
+        if (!p || !(p.w > 0)) return;
+        (ex[name] = ex[name] || []).push([keys[i], p.w]);
+      });
+    });
+  });
+  const items = [];
+  Object.entries(ex).forEach(([name, pts]) => {
+    pts.sort((a, b) => a[0] - b[0]);
+    // резкий скачок (в 2,5+ раза) — скорее всего, другой тренажёр: считаем с нового старта
+    let s = 0;
+    for (let i = 1; i < pts.length; i++) if (pts[i][1] >= pts[i - 1][1] * 2.5 || pts[i][1] * 2.5 <= pts[i - 1][1]) s = i;
+    const seg = pts.slice(s);
+    if (seg.length < 2) return;
+    const start = seg[0][1], best = Math.max(...seg.map((p) => p[1]));
+    items.push({ name, g: grp[name] || 'Другое', seg, start, best, pct: ((best - start) / start) * 100 });
+  });
+  const keys = [...new Set(items.flatMap((it) => it.seg.map((p) => p[0])))].sort((a, b) => a - b);
+  const groups = [...new Set(items.map((it) => it.g))].sort((a, b) => Object.keys(GROUP_COLORS).indexOf(a) - Object.keys(GROUP_COLORS).indexOf(b));
+  // Цепной индекс: новое упражнение в группе не «роняет» линию
+  const bestAt = (it, k) => Math.max(...it.seg.filter((p) => p[0] <= k).map((p) => p[1]));
+  const series = groups.map((g) => {
+    const mine = items.filter((it) => it.g === g);
+    let idx = 1, prevK = null;
+    const v = keys.map((k) => {
+      const live = mine.filter((it) => it.seg[0][0] <= k);
+      if (!live.length) return null;
+      if (prevK !== null) {
+        const both = live.filter((it) => it.seg[0][0] <= prevK);
+        if (both.length) idx *= sum(both.map((it) => bestAt(it, k))) / sum(both.map((it) => bestAt(it, prevK)));
+      }
+      prevK = k;
+      return (idx - 1) * 100;
+    });
+    return { f: g, c: GROUP_COLORS[g] || '#94a3b8', v };
+  });
+  items.sort((a, b) => b.pct - a.pct);
+  return { items, keys, labels: keys.map((k) => labelOf[k] || ''), series };
+}
+
+function WeightsProgress({ clientId }) {
+  const [d, loading] = useLoad(async () => ({
+    p: await q(sb.from('programs').select('data').eq('client_id', clientId).maybeSingle()),
+    ex: await loadExercises(),
+  }), [clientId]);
+  const [all, setAll] = useState(false);
+  const [off, setOff] = useState(() => new Set());
+  const r = useMemo(() => (d ? weightsProgress(d.p && d.p.data, d.ex) : null), [d]);
+  if (loading || !r) return html`<${Loading} />`;
+  if (!r.items.length) return html`<section class="card"><${Empty}>Пока мало данных: нужно хотя бы два записанных веса в одном упражнении.</${Empty}></section>`;
+  const grew = r.items.filter((it) => it.best > it.start).length;
+  const toggle = (f) => { const n = new Set(off); n.has(f) ? n.delete(f) : n.add(f); setOff(n); };
+  return html`<div class="stack">
+    <div class="grid2">
+      <div class="stat"><span class="stat-label">Рабочие веса выросли</span><b class="stat-value green">${sgn(median(r.items.map((it) => it.pct)), 0)}%</b><span class="muted small">в среднем</span></div>
+      <div class="stat"><span class="stat-label">Упражнений с ростом</span><b class="stat-value green">${grew} из ${r.items.length}</b></div>
+    </div>
+    <section class="card"><h2>Рост по группам мышц, %</h2>
+      <${MultiChart} series=${r.series.filter((s) => !off.has(s.f))} labels=${r.labels} label="Рост рабочих весов по группам мышц" />
+      <${Legend} items=${r.series.map((s) => [s.f, s.c])} off=${off} onToggle=${toggle} />
+    </section>
+    <section class="card"><h2>По упражнениям</h2>
+      ${(all ? r.items : r.items.slice(0, 8)).map((it) => html`<div class="list-row"><div class="grow"><b>${it.name}</b><div class="muted small">${fx(it.start)} → ${fx(it.best)} кг · ${it.g}</div></div>
+        <b class=${it.pct > 0 ? 'green' : 'muted'}>${it.pct > 0 ? sgn(it.pct, 0) + '%' : '0%'}</b></div>`)}
+      ${r.items.length > 8 && html`<button type="button" class="link-btn" onClick=${() => setAll(!all)}>${all ? 'Свернуть' : 'Показать все (' + r.items.length + ')'}</button>`}
+      <span class="muted small">Считается лучший рабочий вес от первой записи. Если вес резко подскочил в 2,5+ раза (например, сменился тренажёр), счёт идёт с нового веса.</span>
+    </section>
   </div>`;
 }
 
