@@ -26,7 +26,7 @@ p { margin: 0; line-height: 1.5; }
 .center { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px 16px; }
 .loading { color: var(--muted); padding: 24px; text-align: center; }
 .shell { min-height: 100vh; }
-.main { padding: 0 16px 100px; max-width: 760px; margin: 0 auto; }
+.main { padding: env(safe-area-inset-top) 16px 100px; max-width: 760px; margin: 0 auto; }
 .shell.wide .main { max-width: 1440px; }
 .page { display: flex; flex-direction: column; gap: 14px; }
 .stack { display: flex; flex-direction: column; gap: 14px; }
@@ -244,3 +244,40 @@ div.ex-name { padding: 8px 10px; }
 .leg { display: inline-flex; align-items: center; gap: 6px; min-height: 34px; padding: 0 12px; border-radius: 999px; background: var(--s2); border: 1px solid transparent; color: #fff; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
 .leg i { width: 10px; height: 10px; border-radius: 10px; display: block; }
 .leg.off { background: transparent; border: 1px dashed #404040; color: var(--muted); }
+/* Полоска под часами и батареей, когда приложение открыто с экрана «Домой» */
+@media (max-width: 899px) { .shell::before { content: ""; position: fixed; top: 0; left: 0; right: 0; height: env(safe-area-inset-top); background: var(--bg); z-index: 30; } }
+/* Сегодня: действия, статусы */
+.today-row { display: flex; flex-direction: column; gap: 10px; padding: 12px 0; border-top: 1px solid var(--line); }
+.card > .row + .today-row { border-top: 0; }
+.today-row .time { width: 52px; flex-shrink: 0; }
+.today-actions { display: grid; grid-template-columns: 1.3fr 1fr 1fr; gap: 8px; padding-left: 64px; }
+.today-actions .btn { min-height: 40px; padding: 0 10px; font-size: 14px; justify-content: center; }
+.is-cancelled .who, .is-cancelled .time { text-decoration: line-through; opacity: .55; }
+.is-moved { opacity: .6; }
+.is-moved .who { text-decoration: line-through; }
+.ev.moved { background: none; border-left-color: #525252; color: var(--muted); font-style: italic; }
+.dot.moved { border-left-color: #525252; opacity: .7; }
+.ptable th.hl, .ptable td.hl { background: rgba(231, 0, 11, .14); box-shadow: inset 2px 0 0 var(--red), inset -2px 0 0 var(--red); }
+.ptable th.hl .cell { color: #fff; }
+.grid-auto { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; }
+@media (max-width: 420px) { .today-actions { padding-left: 0; } }
+/* Календарь ученика */
+.ccal-title { font-size: 17px; }
+.ccal { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; }
+.ccal-wd { text-align: center; font-size: 12px; color: var(--muted); font-weight: 600; padding-bottom: 2px; }
+.ccal-day { aspect-ratio: 1 / 1.05; border-radius: 12px; border: 0; background: none; color: var(--muted); font: inherit; font-size: 16px; font-weight: 700; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0; padding: 0; }
+.ccal-day:disabled { cursor: default; }
+.ccal-day .m { font-size: 12px; line-height: 1; height: 12px; }
+.ccal-day.done { background: #0d9f6e; color: #fff; }
+.ccal-day.planned { background: var(--s2); color: #fff; box-shadow: inset 0 0 0 1px #525252; }
+.ccal-day.cancelled { color: var(--red-t); box-shadow: inset 0 0 0 1.5px var(--red); }
+.ccal-day.cancelled .n { text-decoration: line-through; }
+.ccal-day.moved { color: var(--muted); border: 1px dashed #525252; }
+.ccal-day.today { box-shadow: inset 0 0 0 2.5px #fff; }
+.ccal-day.sel { outline: 2px solid var(--red); outline-offset: 1px; }
+.ccal-info { background: var(--bg); border-radius: 12px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
+.ccal-legend { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.ccal-legend span { background: var(--s2); border-radius: 12px; padding: 10px 8px; display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); font-weight: 600; white-space: nowrap; overflow: hidden; }
+.ccal-legend b { margin-left: auto; color: #fff; font-size: 15px; }
+.lg { width: 12px; height: 12px; border-radius: 4px; flex-shrink: 0; display: block; }
+.lg.done { background: #0d9f6e; } .lg.cancelled { box-shadow: inset 0 0 0 1.5px var(--red); } .lg.planned { box-shadow: inset 0 0 0 1px #737373; }
