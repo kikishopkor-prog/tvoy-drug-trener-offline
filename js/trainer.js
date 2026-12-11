@@ -55,7 +55,7 @@ export function TrainerApp({ route, onLogout }) {
   else if (a === 'calendar') { page = html`<${TCalendar} />`; active = '/calendar'; wide = true; }
   else if (a === 'schedule') { page = html`<${TSchedule} />`; wide = true; }
   else if (a === 'free') page = html`<${TFree} />`;
-  else if (a === 'train') page = html`<${TTrain} sid=${b} />`;
+  else if (a === 'train') { page = html`<${TTrain} sid=${b} />`; wide = true; }
   else if (a === 'templates') { page = html`<${TTemplates} />`; active = '/templates'; }
   else if (a === 'template') { page = html`<${TTemplate} id=${b} />`; active = '/templates'; wide = true; }
   else if (a === 'library') { page = html`<${TLibrary} />`; active = '/templates'; }
@@ -71,36 +71,55 @@ const won = (x) => big(x || 0) + ' ₩';
 function THome() {
   const start = new Date(); start.setHours(0, 0, 0, 0);
   const end = new Date(start); end.setDate(end.getDate() + 1);
-  const [d, loading] = useLoad(async () => ({
-    ses: await q(sb.from('sessions').select('*, clients(full_name, pair_id)').gte('starts_at', start.toISOString()).lt('starts_at', end.toISOString()).neq('status', 'cancelled').order('starts_at')),
-    renew: (await q(sb.from('clients').select('id,full_name,package_total,package_used,is_self').eq('archived', false).eq('active', true))).filter((c) => !c.is_self && c.package_total > 0 && left(c) <= 2),
-  }), []);
-  const groups = [];
-  ((d && d.ses) || []).forEach((s) => {
-    const key = s.starts_at + '|' + (s.clients && s.clients.pair_id || s.client_id);
-    const g = groups.find((x) => x.key === key);
-    if (g) g.items.push(s); else groups.push({ key, items: [s] });
-  });
+  const [d, loading, reload] = useLoad(async () => {
+    const sel = '*, clients(full_name, pair_id, archived)';
+    const [ses, away, cl] = await Promise.all([
+      q(sb.from('sessions').select(sel).gte('starts_at', start.toISOString()).lt('starts_at', end.toISOString()).order('starts_at')),
+      q(sb.from('sessions').select(sel).gte('original_at', start.toISOString()).lt('original_at', end.toISOString())),
+      q(sb.from('clients').select('id,full_name,package_total,package_used,is_self').eq('archived', false).eq('active', true)),
+    ]);
+    const live = (x) => x.clients && !x.clients.archived;
+    return {
+      groups: groupSessions(ses.filter(live)),
+      away: groupSessions(away.filter((x) => live(x) && iso(new Date(x.starts_at)) !== iso(start))),
+      renew: cl.filter((c) => !c.is_self && c.package_total > 0 && left(c) <= 2),
+    };
+  }, []);
+  const [move, setMove] = useState(null);
+  const cancel = async (g) => {
+    if (!confirm('Отменить тренировку ' + ruTime(g.at) + ' — ' + names(g) + '?\n\nОна сгорит: минус 1 из пакета' + (g.items.length > 1 ? ' у обоих' : '') + '.')) return;
+    await setSessionsStatus(g.items, 'cancelled'); toast('Тренировка отменена'); reload();
+  };
   const tiles = [['Мой раздел', '/me', 'chart'], ['Мои свободные окошки', '/free', 'clock'], ['Настройки', '/settings', 'sliders']];
+  const groups = (d && d.groups) || [];
   return html`<div class="page">
     <${Top} title="Привет, Антон" sub=${ruDate(todayISO(), { weekday: 'long', day: 'numeric', month: 'long' })} />
     <section class="card">
-      <div class="row between"><h2>Сегодня</h2><span class="badge">${groups.length} трен.</span></div>
-      ${loading && !d ? html`<${Loading} />` : !groups.length ? html`<${Empty}>Сегодня тренировок нет. Чтобы они появились, открой «Календарь» и нажми «Заполнить на 4 недели».</${Empty}>` :
+      <div class="row between"><h2>Сегодня</h2><span class="badge">${groups.filter((g) => groupStatus(g) !== 'cancelled').length} трен.</span></div>
+      ${loading && !d ? html`<${Loading} />` : !groups.length && !d.away.length ? html`<${Empty}>Сегодня тренировок нет. Чтобы они появились, открой «Календарь» и нажми «Заполнить на 4 недели».</${Empty}>` :
         groups.map((g) => {
-          const s = g.items[0], pair = g.items.length > 1;
-          const done = g.items.every((x) => x.status === 'done');
+          const s = g.items[0], pair = g.items.length > 1, st = groupStatus(g);
           const href = pair && s.clients.pair_id ? '#/pair/' + s.clients.pair_id : '#/client/' + s.client_id;
-          return html`<div class="list-row"><b class="time">${ruTime(s.starts_at)}</b>
-            <a class="grow link" href=${href}><b>${g.items.map((x) => x.clients && x.clients.full_name).join(' + ')}</b><div class="muted small">${pair ? 'Пара' : 'Персональная'}${s.status === 'missed' ? ' · пропущена' : ''}</div></a>
-            ${done ? html`<a class="badge green-bg" href=${'#/train/' + s.id}>Проведена</a>`
-              : html`<a class="btn primary start-btn" href=${'#/train/' + s.id}><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M7 4l13 8-13 8z"/></svg><span>Начать</span></a>`}</div>`;
+          return html`<div class=${'today-row' + (st === 'cancelled' ? ' is-cancelled' : '')}>
+            <div class="row gap"><b class="time">${ruTime(s.starts_at)}</b>
+              <a class="grow link" href=${href}><b class="who">${names(g)}</b><div class="muted small">${pair ? 'Пара' : 'Персональная'}${g.items.some((x) => x.original_at) ? ' · перенесена с ' + ruDate(g.items[0].original_at, { day: 'numeric', month: 'short' }) : ''}</div></a>
+              ${st === 'done' ? html`<a class="badge green-bg" href=${'#/train/' + s.id}>Проведена</a>` : st === 'cancelled' ? html`<span class="badge red-bg">Отменена</span>` : st === 'missed' ? html`<span class="badge red-bg">Пропущена</span>` : ''}
+            </div>
+            ${st === 'planned' && html`<div class="today-actions">
+              <a class="btn primary start-btn" href=${'#/train/' + s.id}><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M7 4l13 8-13 8z"/></svg><span>Начать</span></a>
+              <button type="button" class="btn ghost small-act" onClick=${() => setMove(g.items)}>Перенести</button>
+              <button type="button" class="btn ghost small-act" onClick=${() => cancel(g)}>Отменить</button>
+            </div>`}
+          </div>`;
         })}
+      ${d && d.away.map((g) => html`<div class="today-row is-moved"><div class="row gap"><b class="time">${ruTime(g.items[0].original_at)}</b>
+        <div class="grow"><b class="who">${names(g)}</b><div class="muted small">перенесена на ${ruDate(g.at, { weekday: 'short', day: 'numeric', month: 'short' })}, ${ruTime(g.at)}</div></div><span class="badge">Перенесена</span></div></div>`)}
     </section>
     ${d && d.renew.length > 0 && html`<section class="card"><h2>Пора продлить пакет</h2>
       ${d.renew.map((c) => html`<a class="list-row link" href=${'#/client/' + c.id}><b class="grow">${c.full_name}</b><span class=${'badge' + (left(c) === 0 ? ' red-bg' : '')}>осталось ${left(c)}</span><${Icon} n="next" /></a>`)}
     </section>`}
     <div class="tiles">${tiles.map(([t, p, i]) => html`<a class="tile" href=${'#' + p}><span class="tile-ic"><${Icon} n=${i} /></span><b>${t}</b></a>`)}</div>
+    ${move && html`<${MoveSheet} items=${move} onClose=${() => setMove(null)} onSaved=${() => { setMove(null); reload(); }} />`}
   </div>`;
 }
 
@@ -224,9 +243,13 @@ function TClientForm({ id }) {
     toast('Ученик удалён'); go('/clients');
   };
   const archive = async (v) => {
-    if (v && !confirm('Перенести ученика в архив? Вся история сохранится.')) return;
+    if (v && !confirm('Перенести ученика в архив?\n\nЕго будущие тренировки (с сегодняшнего дня) уберутся из календаря. Если он был в паре — напарник останется на своём времени. Вся история сохранится.')) return;
     await q(sb.from('clients').update({ archived: v, ...(v ? { pair_id: null } : {}) }).eq('id', id));
-    toast(v ? 'Перенесён в архив' : 'Ученик восстановлен'); go('/clients');
+    if (v) {
+      const from = new Date(); from.setHours(0, 0, 0, 0);
+      await q(sb.from('sessions').delete().eq('client_id', id).eq('status', 'planned').gte('starts_at', from.toISOString()));
+    }
+    toast(v ? 'Перенесён в архив, будущие тренировки убраны' : 'Ученик восстановлен. Тренировки: Календарь → «Заполнить на 4 недели»'); go('/clients');
   };
   return html`<div class="page">
     <${Top} title=${isNew ? 'Новый ученик' : 'Анкета: ' + f.full_name} back=${isNew ? '/clients' : '/client/' + id} />
@@ -425,7 +448,35 @@ function TNotes({ id }) {
 }
 
 // ---------- Календарь ----------
-const STATUS = { planned: ['Запланирована', ''], done: ['Проведена', 'green-bg'], cancelled: ['Отменена', ''], missed: ['Пропущена', 'red-bg'] };
+const STATUS = { planned: ['Запланирована', ''], done: ['Проведена', 'green-bg'], cancelled: ['Отменена', 'red-bg'], missed: ['Пропущена', 'red-bg'], moved: ['Перенесена', ''] };
+// Отмена теперь сгорает. Старые отмены (до обновления) не списывались — их узнаём по отсутствию отметки.
+const CHARGE = 'cancel_charged';
+const isCharged = (s) => s.status === 'done' || (s.status === 'cancelled' && (s.history || []).some((h) => h && h[CHARGE]));
+async function setSessionsStatus(items, status) {
+  for (const s of items) {
+    const was = isCharged(s) ? 1 : 0, now = status === 'done' || status === 'cancelled' ? 1 : 0;
+    let history = (s.history || []).filter((h) => !(h && h[CHARGE]));
+    if (status === 'cancelled') history = [...history, { [CHARGE]: true, at: new Date().toISOString() }];
+    await q(sb.from('sessions').update({ status, history }).eq('id', s.id));
+    if (now !== was) {
+      const c = await q(sb.from('clients').select('package_used').eq('id', s.client_id).single());
+      await q(sb.from('clients').update({ package_used: Math.max(0, (c.package_used || 0) + now - was) }).eq('id', s.client_id));
+    }
+    s.status = status; s.history = history;
+  }
+}
+const movesOf = (s) => (s.history || []).filter((h) => h && h.from);
+const groupSessions = (list) => {
+  const out = [];
+  list.forEach((s) => {
+    const pid = s.clients && s.clients.pair_id;
+    const g = out.find((x) => x.at === s.starts_at && pid && x.pid === pid);
+    if (g) g.items.push(s); else out.push({ at: s.starts_at, pid, items: [s] });
+  });
+  return out;
+};
+const groupStatus = (g) => (g.items.every((s) => s.status === 'cancelled') ? 'cancelled' : g.items.some((s) => s.status === 'missed') ? 'missed' : g.items.every((s) => s.status === 'done') ? 'done' : 'planned');
+const names = (g) => g.items.map((x) => (x.clients && x.clients.full_name) || '').join(' + ');
 function TCalendar() {
   const today = todayISO();
   const [month, setMonth] = useState(today.slice(0, 8) + '01');
@@ -434,7 +485,8 @@ function TCalendar() {
   const gridStart = addDays(month, -wdIdx(first));
   const gridEnd = addDays(gridStart, 42);
   const [d, loading, reload] = useLoad(async () => ({
-    ses: await q(sb.from('sessions').select('*, clients(full_name, pair_id, package_used, package_total)').gte('starts_at', new Date(gridStart + 'T00:00:00').toISOString()).lt('starts_at', new Date(gridEnd + 'T00:00:00').toISOString()).order('starts_at')),
+    ses: (await q(sb.from('sessions').select('*, clients(full_name, pair_id, archived)').gte('starts_at', new Date(gridStart + 'T00:00:00').toISOString()).lt('starts_at', new Date(gridEnd + 'T00:00:00').toISOString()).order('starts_at'))).filter((x) => x.clients && !x.clients.archived),
+    away: (await q(sb.from('sessions').select('*, clients(full_name, pair_id, archived)').gte('original_at', new Date(gridStart + 'T00:00:00').toISOString()).lt('original_at', new Date(gridEnd + 'T00:00:00').toISOString()))).filter((x) => x.clients && !x.clients.archived && iso(new Date(x.original_at)) !== iso(new Date(x.starts_at))),
     clients: await q(sb.from('clients').select('*').eq('archived', false).order('full_name')),
   }), [month]);
   const [who, setWho] = useState('');
@@ -460,29 +512,27 @@ function TCalendar() {
       toast(rows.length ? 'Добавлено тренировок: ' + rows.length : 'Всё уже заполнено'); reload();
     } finally { setBusy(false); }
   };
-  const setStatus = async (s, status) => {
-    const was = s.status || 'planned';
-    await q(sb.from('sessions').update({ status }).eq('id', s.id));
-    const delta = (status === 'done' ? 1 : 0) - (was === 'done' ? 1 : 0);
-    if (delta && s.clients) await q(sb.from('clients').update({ package_used: Math.max(0, (s.clients.package_used || 0) + delta) }).eq('id', s.client_id));
-    reload();
+  const setStatus = async (g, status) => {
+    if (status === 'cancelled' && !confirm('Отменить тренировку — ' + names(g) + '? Она сгорит: минус 1 из пакета.')) return;
+    await setSessionsStatus(g.items, status); reload();
   };
   if (loading && !d) return html`<div class="page"><${Top} title="Календарь" /><${Loading} /></div>`;
-  const list = d.ses.filter((s) => !who || s.client_id === who);
-  // по дням; пары в одно время — одной строкой
+  const mine = (s) => !who || s.client_id === who;
+  // по дням; пары в одно время — одной строкой; перенесённые — «тенью» на старом месте
   const byDay = {};
-  list.forEach((s) => {
-    const k = iso(new Date(s.starts_at));
-    const day = (byDay[k] = byDay[k] || []);
-    const pid = s.clients && s.clients.pair_id;
-    const g = day.find((x) => x.at === s.starts_at && pid && x.pid === pid);
-    if (g) g.items.push(s); else day.push({ at: s.starts_at, pid, items: [s] });
-  });
+  const put = (k, g) => { (byDay[k] = byDay[k] || []).push(g); };
+  const days = {};
+  d.ses.filter(mine).forEach((s) => { const k = iso(new Date(s.starts_at)); (days[k] = days[k] || []).push(s); });
+  Object.entries(days).forEach(([k, l]) => groupSessions(l).forEach((g) => put(k, g)));
+  const awayDays = {};
+  d.away.filter(mine).forEach((s) => { const k = iso(new Date(s.original_at)); (awayDays[k] = awayDays[k] || []).push(s); });
+  Object.entries(awayDays).forEach(([k, l]) => groupSessions(l).forEach((g) => put(k, { ...g, ghost: true, from: g.items[0].original_at })));
+  Object.values(byDay).forEach((l) => l.sort((a, b) => String(a.ghost ? a.from : a.at).localeCompare(String(b.ghost ? b.from : b.at))));
   const firstName = (s) => ((s.clients && s.clients.full_name) || '').split(' ')[0];
-  const evStatus = (g) => (g.items.every((s) => s.status === 'cancelled') ? 'cancelled' : g.items.some((s) => s.status === 'missed') ? 'missed' : g.items.every((s) => s.status === 'done') ? 'done' : 'planned');
+  const evStatus = (g) => (g.ghost ? 'moved' : groupStatus(g));
   const cells = [];
   for (let i = 0; i < 42; i++) cells.push(addDays(gridStart, i));
-  const selItems = (byDay[sel] || []).flatMap((g) => g.items);
+  const selGroups = byDay[sel] || [];
   const shiftMonth = (n) => { const m = new Date(first); m.setMonth(m.getMonth() + n); const mi = iso(m).slice(0, 8) + '01'; setMonth(mi); };
   return html`<div class="page">
     <${Top} title="Календарь" right=${html`<button type="button" class="btn ghost" onClick=${() => { setMonth(today.slice(0, 8) + '01'); setSel(today); }}>Сегодня</button>`} />
@@ -497,49 +547,64 @@ function TCalendar() {
         const gs = byDay[day] || [], out = day.slice(0, 7) !== month.slice(0, 7);
         return html`<button type="button" class=${'cal-cell' + (out ? ' out' : '') + (day === sel ? ' sel' : '')} onClick=${() => setSel(day)} aria-label=${ruDate(day, { day: 'numeric', month: 'long' }) + ', тренировок: ' + gs.length}>
           <span class=${'cal-num' + (day === today ? ' today' : '')}>${new Date(day + 'T00:00:00').getDate()}</span>
-          ${gs.slice(0, 4).map((g) => html`<span class=${'ev ' + evStatus(g)}><b class="ev-time">${ruTime(g.at)}</b> ${g.items.map(firstName).join('+')}</span>`)}
+          ${gs.slice(0, 4).map((g) => html`<span class=${'ev ' + evStatus(g)}><b class="ev-time">${ruTime(g.ghost ? g.from : g.at)}</b> ${g.ghost ? '↻ ' : ''}${g.items.map(firstName).join('+')}</span>`)}
           ${gs.length > 4 && html`<span class="ev more">ещё ${gs.length - 4}</span>`}
         </button>`;
       })}
     </div>
     <div class="row wrap gap small muted">
-      <span><i class="dot planned"></i>запланирована</span><span><i class="dot done"></i>проведена</span><span><i class="dot missed"></i>пропущена</span><span><i class="dot cancelled"></i>отменена</span>
+      <span><i class="dot planned"></i>запланирована</span><span><i class="dot done"></i>проведена — сгорает</span><span><i class="dot moved"></i>перенесена — не сгорает</span><span><i class="dot cancelled"></i>отменена — сгорает</span>
     </div>
     <section class="card">
       <h2>${ruDate(sel, { weekday: 'long', day: 'numeric', month: 'long' })}${sel === today ? ' · сегодня' : ''}</h2>
-      ${!selItems.length && html`<${Empty}>Тренировок нет</${Empty}>`}
-      ${selItems.map((s) => html`<div class="session">
-        <div class="row gap"><b class="time">${ruTime(s.starts_at)}</b><div class="grow"><b>${s.clients && s.clients.full_name}</b>
-          ${s.original_at && html`<div class="muted small">перенесена с ${ruDate(s.original_at, { day: 'numeric', month: 'short' })}, ${ruTime(s.original_at)}</div>`}</div>
-          <span class=${'badge ' + STATUS[s.status || 'planned'][1]}>${STATUS[s.status || 'planned'][0]}</span></div>
+      ${!selGroups.length && html`<${Empty}>Тренировок нет</${Empty}>`}
+      ${selGroups.map((g) => {
+        if (g.ghost) return html`<div class="session is-moved"><div class="row gap"><b class="time">${ruTime(g.from)}</b><div class="grow"><b>${names(g)}</b>
+          <div class="muted small">перенесена на ${ruDate(g.at, { weekday: 'short', day: 'numeric', month: 'short' })}, ${ruTime(g.at)}</div></div><span class="badge">Перенесена</span></div></div>`;
+        const st = groupStatus(g), s0 = g.items[0];
+        return html`<div class=${'session' + (st === 'cancelled' ? ' is-cancelled' : '')}>
+        <div class="row gap"><b class="time">${ruTime(g.at)}</b><div class="grow"><b class="who">${names(g)}</b>
+          ${s0.original_at && html`<div class="muted small">перенесена с ${ruDate(s0.original_at, { day: 'numeric', month: 'short' })}, ${ruTime(s0.original_at)}</div>`}</div>
+          <span class=${'badge ' + STATUS[st][1]}>${STATUS[st][0]}</span></div>
         <div class="chips wrap">
-          ${['done', 'missed', 'cancelled', 'planned'].filter((x) => x !== (s.status || 'planned')).map((x) => html`<button type="button" class="chip" onClick=${() => setStatus(s, x)}>${x === 'planned' ? 'Вернуть в план' : STATUS[x][0]}</button>`)}
-          <button type="button" class="chip on" onClick=${() => setMove(s)}>Перенести</button>
-        </div></div>`)}
+          ${st === 'planned' && html`<a class="chip on" href=${'#/train/' + s0.id}>▶ Начать</a>`}
+          ${['done', 'cancelled', 'planned'].filter((x) => x !== st).map((x) => html`<button type="button" class="chip" onClick=${() => setStatus(g, x)}>${x === 'planned' ? 'Вернуть в план' : STATUS[x][0]}</button>`)}
+          ${st !== 'done' && html`<button type="button" class="chip" onClick=${() => setMove(g.items)}>Перенести</button>`}
+        </div></div>`;
+      })}
     </section>
     <div class="row wrap gap">
       <select class="select grow-select" value=${who} onChange=${(e) => setWho(e.target.value)} aria-label="Ученик"><option value="">Все ученики</option>${d.clients.map((c) => html`<option value=${c.id}>${c.full_name}</option>`)}</select>
       <${Btn} icon="plus" disabled=${busy} onClick=${fill}>${busy ? 'Заполняю…' : 'Заполнить на 4 недели'}<//>
     </div>
     <p class="muted small">«Заполнить» создаёт тренировки по дням и времени из анкет учеников. Уже созданные и перенесённые не дублируются.</p>
-    ${move && html`<${MoveSheet} s=${move} onClose=${() => setMove(null)} onSaved=${() => { setMove(null); reload(); }} />`}
+    ${move && html`<${MoveSheet} items=${move} onClose=${() => setMove(null)} onSaved=${() => { setMove(null); reload(); }} />`}
   </div>`;
 }
-function MoveSheet({ s, onClose, onSaved }) {
+function MoveSheet({ items, onClose, onSaved }) {
+  const s = items[0];
   const cur = new Date(s.starts_at);
   const [date, setDate] = useState(iso(cur));
   const [time, setTime] = useState(ruTime(s.starts_at));
+  const [busy, setBusy] = useState(false);
   const save = async () => {
     const nd = sessionDate(date, time);
-    await q(sb.from('sessions').update({ starts_at: nd.toISOString(), original_at: s.original_at || s.starts_at, status: 'planned', history: [...(s.history || []), { from: s.starts_at, to: nd.toISOString(), at: new Date().toISOString() }] }).eq('id', s.id));
-    toast('Перенесено'); onSaved();
+    setBusy(true);
+    try {
+      for (const x of items) {
+        if (isCharged(x)) await setSessionsStatus([x], 'planned');
+        await q(sb.from('sessions').update({ starts_at: nd.toISOString(), original_at: x.original_at || x.starts_at, status: 'planned', history: [...(x.history || []), { from: x.starts_at, to: nd.toISOString(), at: new Date().toISOString() }] }).eq('id', x.id));
+      }
+      toast('Перенесено на ' + ruDate(nd, { day: 'numeric', month: 'short' }) + ', ' + ruTime(nd)); onSaved();
+    } catch (e) { toast('Не получилось: ' + (e.message || e), true); setBusy(false); }
   };
-  return html`<${Sheet} title="Перенести тренировку" sub=${s.clients && s.clients.full_name} onClose=${onClose}>
+  const mv = movesOf(s);
+  return html`<${Sheet} title="Перенести тренировку" sub=${items.map((x) => x.clients && x.clients.full_name).join(' + ')} onClose=${onClose}>
     <p class="muted">Сейчас: ${ruDate(s.starts_at, { weekday: 'short', day: 'numeric', month: 'long' })}, ${ruTime(s.starts_at)}</p>
     <div class="grid2"><${Field} label="Новая дата" type="date" value=${date} onInput=${setDate} /><${Field} label="Время" type="time" value=${time} onInput=${setTime} /></div>
-    <p class="muted small">Исходная дата сохранится в истории. Тренировка не считается пропущенной, пакет не меняется.</p>
-    ${(s.history || []).length > 0 && html`<div class="muted small">История переносов: ${s.history.map((h) => ruDate(h.from, { day: 'numeric', month: 'short' }) + ' → ' + ruDate(h.to, { day: 'numeric', month: 'short' })).join(', ')}</div>`}
-    <${Btn} icon="cal" full onClick=${save}>Перенести<//>
+    <p class="muted small">Перенос не сгорает — пакет не меняется.${items.length > 1 ? ' Переносится вся пара.' : ''} На старом месте в календаре останется отметка «перенесена».</p>
+    ${mv.length > 0 && html`<div class="muted small">История переносов: ${mv.map((h) => ruDate(h.from, { day: 'numeric', month: 'short' }) + ' → ' + ruDate(h.to, { day: 'numeric', month: 'short' })).join(', ')}</div>`}
+    <${Btn} icon="cal" full disabled=${busy} onClick=${save}>${busy ? 'Переношу…' : 'Перенести'}<//>
   <//>`;
 }
 
@@ -749,101 +814,88 @@ const deltaOf = (prev, cur) => {
   return null;
 };
 
-function TrainMember({ c, initial, sessionAt, label, onChange }) {
-  const [val, setVal] = useState(initial);
-  const [di, setDi] = useState(() => pickDay(c, sessionAt, initial.days.length));
-  const day = val.days[di] || val.days[0];
-  const col = useMemo(() => (day ? pickCol(day, label) : 0), [di]);
-  useEffect(() => { onChange(c.id, val, di, col, false); }, [di]);
-  if (!day) return html`<${Empty}>У ${c.full_name} в программе нет дней. Добавь упражнения в «Программе по дням».</${Empty}>`;
-  const rows = day.rows.filter((r) => r.name);
-  const setCell = (name, v) => {
-    const copy = JSON.parse(JSON.stringify(val)), d = copy.days[di];
-    while (d.dates.length <= col) d.dates.push('');
-    if (!d.dates[col]) d.dates[col] = label;
-    if (!d.hist[name]) d.hist[name] = [];
-    d.hist[name][col] = v.trim();
-    setVal(copy); onChange(c.id, copy, di, col, true);
-  };
-  const filled = rows.filter((r) => (day.hist[r.name] || [])[col]).length;
-  return html`<div class="stack">
-    <${Chips} items=${val.days.map((d, i) => [i, d.title || 'День ' + (i + 1)])} value=${di} onChange=${setDi} />
-    <div class="row between small muted b"><span>Выполнено ${filled} из ${rows.length}</span><span>столбец «${day.dates[col] || label}»</span></div>
-    <div class="progress-line"><i style=${'width:' + (rows.length ? (filled / rows.length) * 100 : 0) + '%'}></i></div>
-    ${!rows.length && html`<${Empty}>В этом дне нет упражнений.</${Empty}>`}
-    ${rows.map((r) => {
-      const p = prevOf(day, r.name, col), cur = (day.hist[r.name] || [])[col] || '';
-      const up = p && cur && deltaOf(p.v, cur);
-      return html`<section class=${'train-ex' + (cur ? ' done-ex' : '')}>
-        <div class="row between gap"><b>${r.name}</b>${cur && html`<span class="green"><${Icon} n="check" s=${18} /></span>`}</div>
-        <span class="muted small">${p ? 'В прошлый раз: ' + p.v + (p.date ? ' · ' + p.date : '') : 'Раньше не делал'}</span>
-        <input class=${'train-in' + (up ? ' up' : '')} value=${cur} placeholder="сегодня: вес-повт/повт" aria-label=${'Сегодня: ' + r.name} onInput=${(e) => setCell(r.name, e.target.value)} />
-        ${up && html`<span class="green small b">${up}</span>`}
-      </section>`;
-    })}
-  </div>`;
-}
+// Добавляет в день столбец с сегодняшней датой (только в памяти, пока не начнёшь писать)
+const withCol = (data, di, label) => {
+  const day = data.days[di];
+  if (!day || day.dates.includes(label)) return data;
+  const c = JSON.parse(JSON.stringify(data)), d = c.days[di];
+  const col = pickCol(d, label);
+  while (d.dates.length <= col) d.dates.push('');
+  d.dates[col] = label;
+  return c;
+};
 
 function TTrain({ sid }) {
   const [d, loading] = useLoad(async () => {
     const s = await q(sb.from('sessions').select('*, clients(*)').eq('id', sid).single());
     let ses = [s];
     const pid = s.clients && s.clients.pair_id;
-    if (pid) ses = (await q(sb.from('sessions').select('*, clients(*)').eq('starts_at', s.starts_at))).filter((x) => x.clients && x.clients.pair_id === pid && x.status !== 'cancelled');
+    if (pid) ses = (await q(sb.from('sessions').select('*, clients(*)').eq('starts_at', s.starts_at))).filter((x) => x.clients && x.clients.pair_id === pid);
     ses.sort((x, y) => String(x.clients.created_at || '').localeCompare(String(y.clients.created_at || '')) || x.clients.full_name.localeCompare(y.clients.full_name));
     const ps = await q(sb.from('programs').select('*').in('client_id', ses.map((x) => x.client_id)));
     return ses.map((x) => ({ s: x, c: x.clients, data: normalizeProgram((ps.find((p) => p.client_id === x.client_id) || {}).data, x.clients.days_per_week) }));
   }, [sid]);
+  const [st, setSt] = useState(null); // { [cid]: { data, di } }
   const [who, setWho] = useState(0);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState(null);
-  const latest = useRef({});
+  const [move, setMove] = useState(false);
+  const dirty = useRef({});
   const timers = useRef({});
+  const label = d ? dayLabel(iso(new Date(d[0].s.starts_at))) : '';
+  useEffect(() => {
+    if (!d) return;
+    const o = {};
+    d.forEach((x) => { const di = pickDay(x.c, x.s, x.data.days.length); o[x.c.id] = { data: withCol(x.data, di, label), di }; });
+    setSt(o);
+  }, [d]);
   useEffect(() => () => Object.values(timers.current).forEach(clearTimeout), []);
-  const saveProg = (cid) => q(sb.from('programs').upsert({ client_id: cid, data: latest.current[cid].data, updated_at: new Date().toISOString() }));
-  const onChange = (cid, data, di, col, doSave) => {
-    latest.current[cid] = { data, di, col, dirty: doSave || (latest.current[cid] || {}).dirty };
-    if (!doSave) return;
-    clearTimeout(timers.current[cid]);
-    timers.current[cid] = setTimeout(() => saveProg(cid).catch(() => toast('Не сохранилось — проверь интернет', true)), 800);
-  };
-  if (loading || !d) return html`<div class="page"><${Top} title="Тренировка" back="/" /><${Loading} /></div>`;
-  const label = dayLabel(iso(new Date(d[0].s.starts_at)));
+  const saveProg = (cid, data) => q(sb.from('programs').upsert({ client_id: cid, data, updated_at: new Date().toISOString() }));
+  if (loading || !d || !st) return html`<div class="page"><${Top} title="Тренировка" back="/" /><${Loading} /></div>`;
   const allDone = d.every((x) => x.s.status === 'done');
+  const cancelled = d.every((x) => x.s.status === 'cancelled');
+
+  const edit = (cid, data) => {
+    setSt((o) => ({ ...o, [cid]: { ...o[cid], data } }));
+    dirty.current[cid] = data;
+    clearTimeout(timers.current[cid]);
+    timers.current[cid] = setTimeout(() => saveProg(cid, data).catch(() => toast('Не сохранилось — проверь интернет', true)), 800);
+  };
+  const pickDayFor = (cid, i) => setSt((o) => ({ ...o, [cid]: { data: withCol(o[cid].data, i, label), di: i } }));
+  const flush = async () => {
+    Object.values(timers.current).forEach(clearTimeout);
+    for (const [cid, data] of Object.entries(dirty.current)) await saveProg(cid, data);
+  };
 
   const finish = async () => {
     setBusy(true);
     try {
-      Object.values(timers.current).forEach(clearTimeout);
-      for (const cid of Object.keys(latest.current)) if (latest.current[cid].dirty) await saveProg(cid);
+      await flush();
+      await setSessionsStatus(d.map((x) => x.s).filter((s) => s.status !== 'done'), 'done');
       const out = [];
       for (const x of d) {
-        let used = x.c.package_used || 0;
-        if (x.s.status !== 'done') {
-          await q(sb.from('sessions').update({ status: 'done' }).eq('id', x.s.id));
-          used += 1;
-          await q(sb.from('clients').update({ package_used: used }).eq('id', x.c.id));
-        }
-        const L = latest.current[x.c.id];
-        const prog = L ? L.data : x.data;
-        const di = L ? L.di : pickDay(x.c, x.s, prog.days.length);
-        const day = prog.days[di];
-        let col = L && L.col != null ? L.col : null;
-        if (col === null && day) col = day.dates.indexOf(label);
+        const c = await q(sb.from('clients').select('package_used,package_total').eq('id', x.c.id).single());
+        const { data, di } = st[x.c.id];
+        const day = data.days[di], col = day ? day.dates.indexOf(label) : -1;
         const ups = [], rows = day ? day.rows.filter((r) => r.name) : [];
         let filled = 0;
-        if (day && col >= 0) rows.forEach((r) => {
+        if (col >= 0) rows.forEach((r) => {
           const cur = (day.hist[r.name] || [])[col];
           if (!cur) return;
           filled++;
           const p = prevOf(day, r.name, col), dl = p && deltaOf(p.v, cur);
           if (dl) ups.push([r.name, dl]);
         });
-        out.push({ c: x.c, left: Math.max(0, (x.c.package_total || 0) - used), total: x.c.package_total || 0, ups, filled, rows: rows.length });
+        out.push({ c: x.c, left: Math.max(0, (c.package_total || 0) - (c.package_used || 0)), total: c.package_total || 0, ups, filled, rows: rows.length });
       }
-      setResult(out);
-      window.scrollTo(0, 0);
+      setResult(out); window.scrollTo(0, 0);
     } catch (e) { toast('Не получилось сохранить: ' + (e.message || e), true); }
+    finally { setBusy(false); }
+  };
+  const cancel = async () => {
+    if (!confirm('Отменить тренировку? Она сгорит: минус 1 из пакета' + (d.length > 1 ? ' у обоих' : '') + '.')) return;
+    setBusy(true);
+    try { await flush(); await setSessionsStatus(d.map((x) => x.s), 'cancelled'); toast('Тренировка отменена'); location.hash = '#/'; }
     finally { setBusy(false); }
   };
 
@@ -852,7 +904,7 @@ function TTrain({ sid }) {
     <div class="done-ic"><${Icon} n="check" s=${36} /></div>
     <h2 class="tc">Тренировка проведена</h2>
     <p class="muted tc small">Отмечено в календаре. Веса записаны в программу, в столбец «${label}».</p>
-    ${result.map((r) => html`<section class="card">
+    <div class="grid-auto">${result.map((r) => html`<section class="card">
       <h2>${r.c.full_name}</h2>
       <div class="grid2">
         <${Stat} label="Пакет" value=${r.total ? 'осталось ' + r.left : '—'} delta=${r.total ? 'из ' + r.total + ' тренировок' : ''} good=${r.left > 2} />
@@ -861,18 +913,29 @@ function TTrain({ sid }) {
       ${r.total && r.left <= 2 ? html`<p class="note-line">Пора продлить пакет — осталось ${r.left}.</p>` : ''}
       ${r.ups.map(([n, dl]) => html`<div class="list-row"><span class="grow">${n}</span><b class="green">${dl}</b></div>`)}
       ${r.filled < r.rows && html`<p class="muted small">Не заполнено упражнений: ${r.rows - r.filled}.</p>`}
-    </section>`)}
+    </section>`)}</div>
     <${Btn} icon="home" full href="#/">На главную<//>
   </div>`;
 
   const cur = d[Math.min(who, d.length - 1)];
   return html`<div class="page">
     <${Top} title=${d.map((x) => x.c.full_name).join(' + ')} sub=${ruDate(d[0].s.starts_at, { weekday: 'long', day: 'numeric', month: 'long' }) + ' · ' + ruTime(d[0].s.starts_at)} back="/" />
-    ${allDone && html`<p class="note-line">Эта тренировка уже отмечена как проведённая. Можно поправить веса — пакет второй раз не спишется.</p>`}
+    ${allDone && html`<p class="note-line">Тренировка уже отмечена как проведённая. Можно поправить веса — пакет второй раз не спишется.</p>`}
+    ${cancelled && html`<p class="note-line">Эта тренировка отменена. Вернуть её можно в календаре.</p>`}
     ${d.length > 1 && html`<${Chips} items=${d.map((x, i) => [i, x.c.full_name])} value=${who} onChange=${setWho} />`}
-    ${d.map((x, i) => html`<div style=${i === Math.min(who, d.length - 1) ? '' : 'display:none'}><${TrainMember} key=${x.c.id} c=${x.c} initial=${x.data} sessionAt=${x.s} label=${label} onChange=${onChange} /></div>`)}
-    <p class="muted small">Пиши как в таблице: <b>55-10/10/10</b>. Без веса: <b>св-15/15/12</b>. Сохраняется сразу.</p>
-    <div class="train-bar"><${Btn} icon="check" full disabled=${busy} onClick=${finish}>${busy ? 'Сохраняю…' : allDone ? 'Сохранить' : 'Завершить тренировку'}<//></div>
+    ${d.map((x, i) => html`<div style=${i === Math.min(who, d.length - 1) ? '' : 'display:none'}>
+      <${ProgramEditor} key=${x.c.id} value=${st[x.c.id].data} initialDay=${st[x.c.id].di} hlLabel=${label} scrollEnd
+        onDay=${(di) => pickDayFor(x.c.id, di)} onChange=${(v) => edit(x.c.id, v)} showSummary=${false} />
+    </div>`)}
+    <p class="muted small">Сегодняшний столбец — «${label}», подсвечен красным. Можно смотреть прошлые тренировки и вписать план на следующую. Всё сохраняется сразу.</p>
+    ${!cancelled && html`<div class="train-bar">
+      <${Btn} icon="check" full disabled=${busy} onClick=${finish}>${busy ? 'Сохраняю…' : allDone ? 'Сохранить' : 'Завершить тренировку'}<//>
+      ${!allDone && html`<div class="grid2">
+        <${Btn} kind="ghost" icon="cal" disabled=${busy} onClick=${async () => { await flush(); setMove(true); }}>Перенести<//>
+        <${Btn} kind="ghost" icon="x" disabled=${busy} onClick=${cancel}>Отменить<//>
+      </div>`}
+    </div>`}
+    ${move && html`<${MoveSheet} items=${d.map((x) => ({ ...x.s, clients: x.c }))} onClose=${() => setMove(false)} onSaved=${() => { setMove(false); location.hash = '#/'; }} />`}
   </div>`;
 }
 

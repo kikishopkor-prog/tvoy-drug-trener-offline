@@ -1,5 +1,5 @@
 // Таблица программы по дням: упражнения × даты, замена из базы, прирост
-import { html, useState, useEffect, useMemo, Icon, Chips, Sheet, Btn, GROUPS, parseSet, sum, num, wl, loadExercises } from './lib.js';
+import { html, useState, useEffect, useMemo, useRef, Icon, Chips, Sheet, Btn, GROUPS, parseSet, sum, num, wl, loadExercises } from './lib.js';
 
 export function normalizeProgram(data, n) {
   const d = data && Array.isArray(data.days) ? JSON.parse(JSON.stringify(data)) : { days: [] };
@@ -34,8 +34,10 @@ function rowSummary(cells) {
   return { from: wl(a) + ' · ' + a.reps.join('-'), to: wl(b) + ' · ' + b.reps.join('-'), best: wl(best) + ' × ' + Math.max(...best.reps), delta, cls, grow: dw > 0 || (dw === 0 && dr > 0), kg: a.w > 0 ? dw : null };
 }
 
-export function ProgramEditor({ value, onChange, readonly, label, showSummary = true }) {
-  const [di, setDi] = useState(0);
+export function ProgramEditor({ value, onChange, readonly, label, showSummary = true, initialDay = 0, hlLabel, onDay, scrollEnd }) {
+  const [di, setDi] = useState(initialDay);
+  const wrap = useRef(null);
+  useEffect(() => { if (scrollEnd && wrap.current) wrap.current.scrollLeft = wrap.current.scrollWidth; }, [di]);
   const [picker, setPicker] = useState(null); // индекс строки
   const day = value.days[di] || value.days[0];
   if (!day) return html`<p class="empty">В программе пока нет дней.</p>`;
@@ -65,7 +67,7 @@ export function ProgramEditor({ value, onChange, readonly, label, showSummary = 
   return html`<div class="program">
     ${label && html`<div class="program-label">${label}</div>`}
     <div class="row wrap gap">
-      <${Chips} items=${value.days.map((d, i) => [i, d.title || 'День ' + (i + 1)])} value=${di} onChange=${(i) => { setDi(i); setPicker(null); }} />
+      <${Chips} items=${value.days.map((d, i) => [i, d.title || 'День ' + (i + 1)])} value=${di} onChange=${(i) => { setDi(i); setPicker(null); if (onDay) onDay(i); }} />
     </div>
     ${!readonly && html`<div class="row wrap gap">
       <label class="field inline"><span>Название дня</span><span class="field-box"><input value=${day.title} onInput=${(e) => upd((d) => { d.title = e.target.value; })} /></span></label>
@@ -75,10 +77,10 @@ export function ProgramEditor({ value, onChange, readonly, label, showSummary = 
     </div>
     <p class="muted small">Нажми на упражнение, чтобы заменить его из базы. В ячейке: вес, потом повторы через дефис — <b>40-8-8-7</b>. Без веса: <b>св-15-15-12</b>. Зелёный — прогресс к прошлому разу.</p>`}
 
-    <div class="tbl-wrap"><table class="ptable">
+    <div class="tbl-wrap" ref=${wrap}><table class="ptable">
       <thead><tr>
         <th class="sticky">Упражнение</th>
-        ${day.dates.map((dt, ci) => html`<th>${readonly ? (dt || '—') : html`<input class="cell date" placeholder="дата" value=${dt} aria-label="Дата" onInput=${(e) => upd((d) => { d.dates[ci] = e.target.value; })} />`}</th>`)}
+        ${day.dates.map((dt, ci) => html`<th class=${hlLabel && dt === hlLabel ? 'hl' : ''}>${readonly ? (dt || '—') : html`<input class="cell date" placeholder="дата" value=${dt} aria-label="Дата" onInput=${(e) => upd((d) => { d.dates[ci] = e.target.value; })} />`}</th>`)}
       </tr></thead>
       <tbody>
         ${rows.map(({ r, cells }, ri) => html`<tr>
@@ -86,7 +88,7 @@ export function ProgramEditor({ value, onChange, readonly, label, showSummary = 
             <span><span class="ex-name">${r.name || 'Выбрать упражнение'}</span>
             ${r.prev.length > 0 && html`<span class="muted tiny">было: ${r.prev[r.prev.length - 1]}</span>`}</span>
             <${Icon} n="swap" s=${16} /></button>`}</td>
-          ${cells.map((c, ci) => html`<td>${readonly
+          ${cells.map((c, ci) => html`<td class=${hlLabel && day.dates[ci] === hlLabel ? 'hl' : ''}>${readonly
             ? html`<div class=${'cell ro' + (c.up ? ' up' : '')}>${c.v || '—'}</div>`
             : r.name ? html`<input class=${'cell' + (c.up ? ' up' : '')} value=${c.v} placeholder="вес-повт" aria-label="Вес и повторы" onInput=${(e) => setCell(r.name, ci, e.target.value)} />` : ''}</td>`)}
         </tr>`)}
