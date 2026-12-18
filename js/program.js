@@ -1,5 +1,5 @@
 // Таблица программы по дням: упражнения × даты, замена из базы, прирост
-import { html, useState, useEffect, useMemo, useRef, Icon, Chips, Sheet, Btn, GROUPS, parseSet, sum, num, wl, loadExercises } from './lib.js';
+import { html, useState, useEffect, useMemo, useRef, Icon, Chips, Sheet, Btn, GROUPS, parseSet, sum, num, wl, loadExercises, toast, isPlanLabel, dayLabel, todayISO, addDays, wdIdx } from './lib.js';
 
 export function normalizeProgram(data, n) {
   const d = data && Array.isArray(data.days) ? JSON.parse(JSON.stringify(data)) : { days: [] };
@@ -34,10 +34,37 @@ function rowSummary(cells) {
   return { from: wl(a) + ' · ' + a.reps.join('-'), to: wl(b) + ' · ' + b.reps.join('-'), best: wl(best) + ' × ' + Math.max(...best.reps), delta, cls, grow: dw > 0 || (dw === 0 && dr > 0), kg: a.w > 0 ? dw : null };
 }
 
-export function ProgramEditor({ value, onChange, readonly, label, showSummary = true, initialDay = 0, hlLabel, onDay, scrollEnd }) {
+// Проставить столбцы-даты по расписанию ученика на N месяцев вперёд
+export function fillDates(value, client, months = 3) {
+  const ws = (client && client.weekdays || []).slice().sort((a, b) => a - b), n = value.days.length;
+  if (!ws.length || !n) return { data: value, added: 0 };
+  const c = JSON.parse(JSON.stringify(value)), start = todayISO();
+  let added = 0;
+  for (let i = 0; i <= months * 31; i++) {
+    const day = addDays(start, i), idx = ws.indexOf(wdIdx(new Date(day + 'T00:00:00')));
+    if (idx < 0) continue;
+    const d = c.days[idx % n], label = dayLabel(day);
+    if (d.dates.includes(label)) continue;
+    // сначала занимаем пустые столбцы в конце (без даты и без весов)
+    let j = d.dates.length;
+    while (j > 0 && !d.dates[j - 1] && !Object.values(d.hist).some((h) => h && h[j - 1])) j--;
+    if (j < d.dates.length) d.dates[j] = label; else d.dates.push(label);
+    added++;
+  }
+  return { data: c, added };
+}
+
+export function ProgramEditor({ value, onChange, readonly, label, showSummary = true, initialDay = 0, hlLabel, onDay, scrollEnd, client }) {
   const [di, setDi] = useState(initialDay);
   const wrap = useRef(null);
-  useEffect(() => { if (scrollEnd && wrap.current) wrap.current.scrollLeft = wrap.current.scrollWidth; }, [di]);
+  // Прокрутить к «сегодня»: подсвеченный столбец или последний перед планом
+  useEffect(() => {
+    const w = wrap.current; if (!w) return;
+    const ths = w.querySelectorAll('thead th');
+    let t = [...ths].findIndex((th) => th.classList.contains('hl'));
+    if (t < 0) { const fp = [...ths].findIndex((th) => th.classList.contains('plan')); t = fp > 1 ? fp - 1 : fp === -1 && scrollEnd ? ths.length - 1 : -1; }
+    if (t > 0) w.scrollLeft = Math.max(0, ths[t].offsetLeft - ths[0].offsetWidth - (t > 1 ? ths[t - 1].offsetWidth : 0));
+  }, [di]);
   const [picker, setPicker] = useState(null); // индекс строки
   const day = value.days[di] || value.days[0];
   if (!day) return html`<p class="empty">В программе пока нет дней.</p>`;
@@ -45,23 +72,38 @@ export function ProgramEditor({ value, onChange, readonly, label, showSummary = 
 
   const upd = (fn) => { const c = JSON.parse(JSON.stringify(value)); fn(c.days[di], c); onChange(c); };
 
+  const plan = day.dates.map(isPlanLabel);
   const rows = day.rows.map((r) => {
     const h = (r.name && day.hist[r.name]) || [];
     const cells = [];
     let prevW = null, prevR = null;
     for (let ci = 0; ci < n; ci++) {
-      const v = h[ci] || '', p = parseSet(v);
+      const v = h[ci] || '';
+      if (plan[ci]) { cells.push({ v, up: false }); continue; }
+      const p = parseSet(v);
       let up = false;
       if (p) { if (prevW !== null && (p.w > prevW || (p.w === prevW && sum(p.reps) > prevR))) up = true; prevW = p.w; prevR = sum(p.reps); }
       cells.push({ v, up });
     }
-    return { r, cells, sum: r.name ? rowSummary(h.slice(0, n)) : null };
+    return { r, cells, sum: r.name ? rowSummary(h.slice(0, n).filter((_, ci) => !plan[ci])) : null };
   });
   const summ = rows.filter((x) => x.sum);
   const growN = summ.filter((x) => x.sum.grow).length;
   const kgs = summ.map((x) => x.sum.kg).filter((x) => x !== null);
   const avgKg = kgs.length ? sum(kgs) / kgs.length : 0;
 
+  const delCol = (ci) => {
+    const t = day.dates[ci] || 'без даты';
+    const has = day.rows.some((r) => r.name && (day.hist[r.name] || [])[ci]);
+    if (!confirm('Удалить столбец «' + t + '»?' + (has ? '\n\nВеса в этом столбце тоже удалятся.' : ''))) return;
+    upd((d) => { d.dates.splice(ci, 1); Object.values(d.hist).forEach((h) => { if (h && h.length > ci) h.splice(ci, 1); }); });
+  };
+  const canFill = !readonly && client && (client.weekdays || []).length > 0;
+  const fill = () => {
+    const r = fillDates(value, client);
+    if (!r.added) { toast('Даты на 3 месяца вперёд уже стоят'); return; }
+    onChange(r.data); toast('Добавлено дат: ' + r.added);
+  };
   const setCell = (name, ci, val) => upd((d) => { if (!d.hist[name]) d.hist[name] = []; d.hist[name][ci] = val; });
 
   return html`<div class="program">
@@ -72,15 +114,18 @@ export function ProgramEditor({ value, onChange, readonly, label, showSummary = 
     ${!readonly && html`<div class="row wrap gap">
       <label class="field inline"><span>Название дня</span><span class="field-box"><input value=${day.title} onInput=${(e) => upd((d) => { d.title = e.target.value; })} /></span></label>
       <${Btn} kind="ghost" icon="plus" onClick=${() => upd((d) => { d.dates.push(''); })}>Новая дата<//>
-      ${n > 1 && !day.dates[n - 1] && !day.rows.some((r) => r.name && (day.hist[r.name] || [])[n - 1]) &&
-        html`<${Btn} kind="ghost" icon="x" onClick=${() => upd((d) => { d.dates.pop(); })}>Убрать пустую дату<//>`}
-    </div>
-    <p class="muted small">Нажми на упражнение, чтобы заменить его из базы. В ячейке: вес, потом повторы через дефис — <b>40-8-8-7</b>. Без веса: <b>св-15-15-12</b>. Зелёный — прогресс к прошлому разу.</p>`}
+      ${canFill && html`<${Btn} kind="ghost" icon="cal" onClick=${fill}>Заполнить даты на 3 месяца<//>`}
+      </div>
+    <p class="muted small">Нажми на упражнение, чтобы заменить его из базы. В ячейке: вес, потом повторы через дефис — <b>40-8-8-7</b>. Без веса: <b>св-15-15-12</b>. Зелёный — прогресс к прошлому разу. Будущие даты — «план»: в прирост и графики не считаются. ✕ у даты — удалить столбец.</p>`}
 
     <div class="tbl-wrap" ref=${wrap}><table class="ptable">
       <thead><tr>
         <th class="sticky">Упражнение</th>
-        ${day.dates.map((dt, ci) => html`<th class=${hlLabel && dt === hlLabel ? 'hl' : ''}>${readonly ? (dt || '—') : html`<input class="cell date" placeholder="дата" value=${dt} aria-label="Дата" onInput=${(e) => upd((d) => { d.dates[ci] = e.target.value; })} />`}</th>`)}
+        ${day.dates.map((dt, ci) => html`<th class=${(hlLabel && dt === hlLabel ? 'hl' : '') + (plan[ci] ? ' plan' : '')}>${readonly
+          ? html`<div class="th-ro">${dt || '—'}${plan[ci] && html`<span class="plan-tag">план</span>`}</div>`
+          : html`<div class="th-edit"><input class="cell date" placeholder="дата" value=${dt} aria-label="Дата" onInput=${(e) => upd((d) => { d.dates[ci] = e.target.value; })} />
+              ${plan[ci] && html`<span class="plan-tag">план</span>`}
+              <button type="button" class="col-del" aria-label=${'Удалить столбец ' + (dt || '')} title="Удалить столбец" onClick=${() => delCol(ci)}>✕</button></div>`}</th>`)}
       </tr></thead>
       <tbody>
         ${rows.map(({ r, cells }, ri) => html`<tr>
@@ -88,7 +133,7 @@ export function ProgramEditor({ value, onChange, readonly, label, showSummary = 
             <span><span class="ex-name">${r.name || 'Выбрать упражнение'}</span>
             ${r.prev.length > 0 && html`<span class="muted tiny">было: ${r.prev[r.prev.length - 1]}</span>`}</span>
             <${Icon} n="swap" s=${16} /></button>`}</td>
-          ${cells.map((c, ci) => html`<td class=${hlLabel && day.dates[ci] === hlLabel ? 'hl' : ''}>${readonly
+          ${cells.map((c, ci) => html`<td class=${(hlLabel && day.dates[ci] === hlLabel ? 'hl' : '') + (plan[ci] ? ' plan' : '')}>${readonly
             ? html`<div class=${'cell ro' + (c.up ? ' up' : '')}>${c.v || '—'}</div>`
             : r.name ? html`<input class=${'cell' + (c.up ? ' up' : '')} value=${c.v} placeholder="вес-повт" aria-label="Вес и повторы" onInput=${(e) => setCell(r.name, ci, e.target.value)} />` : ''}</td>`)}
         </tr>`)}

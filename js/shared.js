@@ -1,7 +1,7 @@
 // Разделы, общие для тренера и ученика: прогресс, фото, дневник, материалы
 import {
   html, useState, useEffect, useMemo, sb, q, toast, useLoad, Icon, Chips, Sheet, Field, Btn, Stat, Loading, Empty,
-  LineChart, Bars, BODY_FIELDS, INBODY_FIELDS, unitOf, MAT_CATS, todayISO, addDays, ruDate, num, toNum, big, sum, parseSet, loadExercises,
+  LineChart, Bars, BODY_FIELDS, INBODY_FIELDS, unitOf, MAT_CATS, todayISO, addDays, ruDate, num, toNum, big, sum, parseSet, loadExercises, labelISO, isPlanLabel,
 } from './lib.js';
 
 const UP_GOOD = ['Мышцы', 'Бицепс', 'Плечи'];
@@ -93,15 +93,12 @@ function MeasureProgress({ list, kind }) {
 
 // ---------- Рост рабочих весов ----------
 const MONTHS = { янв: 0, фев: 1, мар: 2, апр: 3, мая: 4, май: 4, июн: 5, июл: 6, авг: 7, сен: 8, окт: 9, ноя: 10, дек: 11 };
-function colKey(label) {
+export function colKey(label) {
   const t = String(label || '').toLowerCase();
-  let m = t.match(/нед\D*(\d+)/);
+  const m = t.match(/нед\D*(\d+)/);
   if (m) return +m[1];
-  m = t.match(/(\d{1,2})\s*([а-яё]{3})/);
-  if (m && MONTHS[m[2]] !== undefined) return 1000 + MONTHS[m[2]] * 31 + +m[1];
-  m = t.match(/(\d{1,2})[./](\d{1,2})/);
-  if (m) return 1000 + (+m[2] - 1) * 31 + +m[1];
-  return null;
+  const d = labelISO(label);
+  return d ? 100000 + Math.round(new Date(d + 'T00:00:00') / 864e5) : null;
 }
 export function weightsProgress(program, exercises) {
   const grp = {}; (exercises || []).forEach((e) => { grp[e.name] = e.grp; });
@@ -113,7 +110,7 @@ export function weightsProgress(program, exercises) {
     keys.forEach((k, i) => { if (!labelOf[k]) labelOf[k] = dates[i] || ''; });
     Object.entries(day.hist || {}).forEach(([name, cells]) => {
       (cells || []).forEach((cell, i) => {
-        if (i >= keys.length) return;
+        if (i >= keys.length || isPlanLabel(dates[i])) return;
         const p = parseSet(cell);
         if (!p || !(p.w > 0)) return;
         (ex[name] = ex[name] || []).push([keys[i], p.w]);

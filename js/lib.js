@@ -50,6 +50,24 @@ export const addDays = (s, n) => { const d = new Date(s + 'T00:00:00'); d.setDat
 export const ruDate = (s, opts) => new Date(s.length > 10 ? s : s + 'T00:00:00').toLocaleDateString('ru-RU', opts || { day: 'numeric', month: 'short' });
 export const ruTime = (s) => new Date(s).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
 export const wdIdx = (d) => (d.getDay() + 6) % 7;
+// Подписи столбцов-дат в программе: «21 дек». Год не пишется — угадываем ближайший к сегодня.
+export const MON_SHORT = ['янв', 'фев', 'мар', 'апр', 'мая', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'];
+const MON_PARSE = { янв: 0, фев: 1, мар: 2, апр: 3, мая: 4, май: 4, июн: 5, июл: 6, авг: 7, сен: 8, окт: 9, ноя: 10, дек: 11 };
+export const dayLabel = (dISO) => { const d = new Date(dISO + 'T00:00:00'); return d.getDate() + ' ' + MON_SHORT[d.getMonth()]; };
+export const labelISO = (label) => {
+  const t = String(label || '').toLowerCase();
+  let day, mon;
+  let m = t.match(/(\d{1,2})\s*([а-яё]{3})/);
+  if (m && MON_PARSE[m[2]] !== undefined) { day = +m[1]; mon = MON_PARSE[m[2]]; }
+  else if ((m = t.match(/^\s*(\d{1,2})[./](\d{1,2})\s*$/))) { day = +m[1]; mon = +m[2] - 1; }
+  else return null;
+  const now = new Date(), y = now.getFullYear();
+  let best = null;
+  for (const yy of [y - 1, y, y + 1]) { const d = new Date(yy, mon, day); if (!best || Math.abs(d - now) < Math.abs(best - now)) best = d; }
+  return iso(best);
+};
+// Столбец «план» — дата ещё не наступила. Такие записи не считаются тренировкой.
+export const isPlanLabel = (label) => { const d = labelISO(label); return !!d && d > iso(new Date()); };
 export const toMin = (t) => { if (!t) return null; const [a, b] = t.split(':').map(Number); return a * 60 + (b || 0); };
 export const fromMin = (m) => z(Math.floor(m / 60)) + ':' + z(m % 60);
 
