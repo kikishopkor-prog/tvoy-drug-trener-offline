@@ -281,3 +281,22 @@ div.ex-name { padding: 8px 10px; }
 .ccal-legend b { margin-left: auto; color: #fff; font-size: 15px; }
 .lg { width: 12px; height: 12px; border-radius: 4px; flex-shrink: 0; display: block; }
 .lg.done { background: #0d9f6e; } .lg.cancelled { box-shadow: inset 0 0 0 1.5px var(--red); } .lg.planned { box-shadow: inset 0 0 0 1px #737373; }
+/* План (будущие даты) и удаление столбцов */
+.th-edit { display: flex; align-items: center; position: relative; }
+.th-edit .cell.date { padding-right: 26px; }
+.th-ro { padding: 0 10px; min-height: 48px; display: flex; flex-direction: column; justify-content: center; font-size: 13px; font-weight: 700; }
+.col-del { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); width: 22px; height: 22px; border-radius: 999px; border: 0; background: transparent; color: #737373; font-size: 12px; cursor: pointer; display: flex; align-items: center; justify-content: center; }
+.col-del:hover, .col-del:focus-visible { background: var(--red); color: #fff; }
+.plan-tag { position: absolute; left: 10px; bottom: 3px; font-size: 9px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: #737373; pointer-events: none; }
+.th-ro .plan-tag { position: static; }
+.ptable td.plan, .ptable th.plan { background: rgba(255,255,255,.025); }
+.ptable td.plan .cell { color: #a1a1a1; font-style: italic; font-weight: 500; }
+.ptable td.plan .cell::placeholder { color: #404040; }
+/* Быстрые заметки и «Моя тренировка» */
+.note-btns { display: flex; flex-wrap: wrap; gap: 6px; padding-left: 64px; margin-top: -4px; }
+.note-btn { min-height: 30px; padding: 0 10px; border-radius: 999px; border: 1px solid var(--s2); background: transparent; color: var(--muted); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
+.note-btn:hover, .note-btn:focus-visible { color: #fff; border-color: #525252; }
+.note-mini { background: var(--bg); border-radius: 12px; padding: 10px 12px; display: flex; flex-direction: column; gap: 4px; }
+.note-mini .pre { margin: 0; font-size: 14px; }
+.my-row { border-top: 1px dashed #404040 !important; }
+@media (max-width: 420px) { .note-btns { padding-left: 0; } }
