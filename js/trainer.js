@@ -2,7 +2,7 @@
 import {
   html, useState, useEffect, useMemo, useRef, sb, q, toast, useLoad, loadExercises, go, download, uuid,
   Icon, Top, Nav, Chips, Sheet, Field, Btn, Stat, Bar, Loading, Empty,
-  WD, GROUPS, slotsFor, todayISO, addDays, iso, ruDate, ruTime, wdIdx, toNum, num, big, sum, parseSet, timeFor, hasSchedule, dayLabel, isPlanLabel,
+  WD, GROUPS, slotsFor, todayISO, addDays, iso, ruDate, ruTime, wdIdx, toNum, num, big, sum, parseSet, timeFor, hasSchedule, dayLabel, isPlanLabel, Safe, LoadErr,
 } from './lib.js';
 import { ProgramEditor, normalizeProgram, blankFrom } from './program.js';
 import { ProgressView, PhotosView, DiaryView, MaterialsView, colKey } from './shared.js';
@@ -64,7 +64,7 @@ export function TrainerApp({ route, onLogout }) {
   else if (a === 'settings') page = html`<${TSettings} onLogout=${onLogout} />`;
   else if (a === 'me') page = html`<${TMe} />`;
   else page = html`<div class="page"><${Top} title="Страница не найдена" back="/" /></div>`;
-  return html`<div class=${'shell' + (wide ? ' wide' : '')}><${Nav} items=${TNAV} active=${active} /><main class="main" key=${route}>${page}</main></div>`;
+  return html`<div class=${'shell' + (wide ? ' wide' : '')}><${Nav} items=${TNAV} active=${active} /><main class="main" key=${route}><${Safe}>${page}<//></main></div>`;
 }
 
 // ---------- Главная ----------
@@ -72,7 +72,7 @@ const won = (x) => big(x || 0) + ' ₩';
 function THome() {
   const start = new Date(); start.setHours(0, 0, 0, 0);
   const end = new Date(start); end.setDate(end.getDate() + 1);
-  const [d, loading, reload] = useLoad(async () => {
+  const [d, loading, reload] = useLoad(async () => { try {
     const sel = '*, clients(full_name, pair_id, archived)';
     const [ses, away, cl, me] = await Promise.all([
       q(sb.from('sessions').select(sel).gte('starts_at', start.toISOString()).lt('starts_at', end.toISOString()).order('starts_at')),
@@ -80,14 +80,14 @@ function THome() {
       q(sb.from('clients').select('id,full_name,package_total,package_used,is_self').eq('archived', false).eq('active', true)),
       q(sb.from('clients').select('*').eq('is_self', true).limit(1)).then(async (l) => {
         if (!l[0]) return null;
-        const p = await q(sb.from('programs').select('data').eq('client_id', l[0].id).maybeSingle());
+        const p = (await q(sb.from('programs').select('data').eq('client_id', l[0].id).limit(1)))[0];
         const data = normalizeProgram(p && p.data, l[0].days_per_week);
         const di = myDayIndex(data, dayLabel(todayISO()));
         const day = data.days[di];
         const dlab = dayLabel(todayISO()), ci = day ? day.dates.indexOf(dlab) : -1;
         const done = ci >= 0 && day.rows.some((r) => r.name && (day.hist[r.name] || [])[ci]);
         return day ? { title: day.title || 'День ' + (di + 1), done } : null;
-      }),
+      }).catch(() => null),
     ]);
     const live = (x) => x.clients && !x.clients.archived;
     return {
@@ -96,7 +96,7 @@ function THome() {
       renew: cl.filter((c) => !c.is_self && c.package_total > 0 && left(c) <= 2),
       me,
     };
-  }, []);
+  } catch (e) { return { error: (e && e.message) || String(e), groups: [], away: [], renew: [], me: null }; } }, []);
   const [move, setMove] = useState(null);
   const [notesFor, setNotesFor] = useState(null);
   const cancel = async (g) => {
@@ -109,13 +109,14 @@ function THome() {
     <${Top} title="Привет, Антон" sub=${ruDate(todayISO(), { weekday: 'long', day: 'numeric', month: 'long' })} />
     <section class="card">
       <div class="row between"><h2>Сегодня</h2><span class="badge">${groups.filter((g) => groupStatus(g) !== 'cancelled').length} трен.</span></div>
-      ${loading && !d ? html`<${Loading} />` : !groups.length && !d.away.length && !d.me ? html`<${Empty}>Сегодня тренировок нет. Чтобы они появились, открой «Календарь» и нажми «Заполнить на 4 недели».</${Empty}>` :
+      ${loading && !d ? html`<${Loading} />` : d && d.error ? html`<div class="stack"><p class="muted">Не получилось загрузить тренировки. Проверь интернет и нажми «Повторить».</p><p class="muted small">Ошибка: ${d.error}</p><${Btn} onClick=${reload}>Повторить<//></div>` :
+        !d || (!groups.length && !d.away.length && !d.me) ? html`<${Empty}>Сегодня тренировок нет. Чтобы они появились, открой «Календарь» и нажми «Заполнить на 4 недели».</${Empty}>` :
         groups.map((g) => {
           const s = g.items[0], pair = g.items.length > 1, st = groupStatus(g);
           const href = pair && s.clients.pair_id ? '#/pair/' + s.clients.pair_id : '#/client/' + s.client_id;
           return html`<div class=${'today-row' + (st === 'cancelled' ? ' is-cancelled' : '')}>
             <div class="row gap"><b class="time">${ruTime(s.starts_at)}</b>
-              <a class="grow link" href=${href}><b class="who">${names(g)}</b><div class="muted small">${pair ? 'Пара' : 'Персональная'}${g.items.some((x) => x.original_at) ? ' · перенесена с ' + ruDate(g.items[0].original_at, { day: 'numeric', month: 'short' }) : ''}</div></a>
+              <a class="grow link" href=${href}><b class="who">${names(g)}</b><div class="muted small">${pair ? 'Пара' : 'Персональная'}${g.items.some((x) => x.original_at) ? ' · перенесена с ' + ruDate(g.items.find((x) => x.original_at).original_at, { day: 'numeric', month: 'short' }) : ''}</div></a>
               ${st === 'done' ? html`<a class="badge green-bg" href=${'#/train/' + s.id}>Проведена</a>` : st === 'cancelled' ? html`<span class="badge red-bg">Отменена</span>` : st === 'missed' ? html`<span class="badge red-bg">Пропущена</span>` : ''}
             </div>
             <div class="note-btns">${g.items.map((x) => html`<button type="button" class="note-btn" onClick=${() => setNotesFor({ id: x.client_id, full_name: x.clients.full_name })}>📝 ${pair ? x.clients.full_name.split(' ')[0] : 'Заметки'}</button>`)}</div>
@@ -515,7 +516,7 @@ function TNotes({ id }) {
     await q(sb.from('notes').insert({ client_id: id, tag, body: text.trim(), date: todayISO() }));
     setText(''); reload();
   };
-  if (loading && !d) return html`<div class="page"><${Top} title="Заметки" back=${'/client/' + id} /><${Loading} /></div>`;
+  if (!d) return html`<div class="page"><${Top} title="Заметки" back=${'/client/' + id} />${loading ? html`<${Loading} />` : html`<${LoadErr} retry=${reload} />`}</div>`;
   const list = d.notes.filter((n) => filter === 'Все' || n.tag === filter);
   return html`<div class="page">
     <${Top} title="Заметки" sub=${d.c.full_name} back=${'/client/' + id} />
@@ -604,7 +605,7 @@ function TCalendar() {
     if (status === 'cancelled' && !confirm('Отменить тренировку — ' + names(g) + '? Она сгорит: минус 1 из пакета.')) return;
     await setSessionsStatus(g.items, status); reload();
   };
-  if (loading && !d) return html`<div class="page"><${Top} title="Календарь" /><${Loading} /></div>`;
+  if (!d) return html`<div class="page"><${Top} title="Календарь" />${loading ? html`<${Loading} />` : html`<${LoadErr} retry=${reload} />`}</div>`;
   const mine = (s) => !who || s.client_id === who;
   // по дням; пары в одно время — одной строкой; перенесённые — «тенью» на старом месте
   const byDay = {};

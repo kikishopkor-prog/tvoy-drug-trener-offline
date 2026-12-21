@@ -1,5 +1,5 @@
 // Кабинет ученика
-import { html, sb, q, useLoad, useState, Icon, Top, Nav, Btn, Stat, Bar, Loading, Empty, todayISO, addDays, iso, wdIdx, WD, ruDate, ruTime, toNum, num, big } from './lib.js';
+import { html, sb, q, useLoad, useState, Icon, Top, Nav, Btn, Stat, Bar, Loading, Empty, todayISO, addDays, iso, wdIdx, WD, ruDate, ruTime, toNum, num, big, Safe } from './lib.js';
 import { ProgramEditor, normalizeProgram } from './program.js';
 import { ProgressView, PhotosView, DiaryView, MaterialsView } from './shared.js';
 
@@ -14,7 +14,7 @@ export function ClientApp({ route, client, onLogout }) {
   else if (a === 'diary') page = html`<div class="page"><${Top} title="Дневник" sub="Питание, активность и сон" /><${DiaryView} client=${client} canEdit /></div>`;
   else if (a === 'materials') page = html`<div class="page"><${Top} title="Материалы" sub="Методички от тренера" /><${MaterialsView} /></div>`;
   else { page = html`<div class="page"><${Top} title="Страница не найдена" back="/" /></div>`; active = '/'; }
-  return html`<div class="shell"><${Nav} items=${CNAV} active=${active} /><main class="main" key=${route}>${page}</main></div>`;
+  return html`<div class="shell"><${Nav} items=${CNAV} active=${active} /><main class="main" key=${route}><${Safe}>${page}<//></main></div>`;
 }
 
 function CHome({ c, onLogout }) {

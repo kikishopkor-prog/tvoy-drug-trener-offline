@@ -1,5 +1,5 @@
 // Общие функции и элементы интерфейса
-import { h, render, Fragment } from 'https://esm.sh/preact@10.24.3';
+import { h, render, Fragment, Component } from 'https://esm.sh/preact@10.24.3';
 import { useState, useEffect, useMemo, useRef, useCallback } from 'https://esm.sh/preact@10.24.3/hooks';
 import htm from 'https://esm.sh/htm@3.1.1';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
@@ -47,8 +47,12 @@ const z = (n) => String(n).padStart(2, '0');
 export const iso = (d) => d.getFullYear() + '-' + z(d.getMonth() + 1) + '-' + z(d.getDate());
 export const todayISO = () => iso(new Date());
 export const addDays = (s, n) => { const d = new Date(s + 'T00:00:00'); d.setDate(d.getDate() + n); return iso(d); };
-export const ruDate = (s, opts) => new Date(s.length > 10 ? s : s + 'T00:00:00').toLocaleDateString('ru-RU', opts || { day: 'numeric', month: 'short' });
-export const ruTime = (s) => new Date(s).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+export const ruDate = (s, opts) => {
+  if (!s) return '';
+  const d = s instanceof Date ? s : new Date(String(s).length > 10 ? s : s + 'T00:00:00');
+  return isNaN(d) ? '' : d.toLocaleDateString('ru-RU', opts || { day: 'numeric', month: 'short' });
+};
+export const ruTime = (s) => { if (!s) return ''; const d = new Date(s); return isNaN(d) ? '' : d.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }); };
 export const wdIdx = (d) => (d.getDay() + 6) % 7;
 // Подписи столбцов-дат в программе: «21 дек». Год не пишется — угадываем ближайший к сегодня.
 export const MON_SHORT = ['янв', 'фев', 'мар', 'апр', 'мая', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'];
@@ -116,6 +120,24 @@ export async function q(promise) {
   const { data, error } = await promise;
   if (error) { toast('Ошибка: ' + error.message, true); throw error; }
   return data;
+}
+// Если страница упала с ошибкой — показываем сообщение, а не зависаем
+export class Safe extends Component {
+  constructor() { super(); this.state = { err: null }; }
+  componentDidCatch(err) { console.error(err); this.setState({ err }); }
+  render() {
+    if (!this.state.err) return this.props.children;
+    return html`<div class="page"><section class="card">
+      <h2>Что-то пошло не так</h2>
+      <p class="muted">Эта страница не открылась. Остальное приложение работает — можно перейти в другой раздел внизу.</p>
+      <p class="muted small">Ошибка: ${String(this.state.err && this.state.err.message || this.state.err)}</p>
+      <button type="button" class="btn primary" onClick=${() => location.reload()}>Обновить</button>
+    </section></div>`;
+  }
+}
+export function LoadErr({ retry }) {
+  return html`<section class="card"><p class="muted">Не получилось загрузить данные. Проверь интернет и нажми «Повторить».</p>
+    <button type="button" class="btn primary" onClick=${retry || (() => location.reload())}>Повторить</button></section>`;
 }
 export function useLoad(fn, deps) {
   const [state, set] = useState({ loading: true, data: null });
