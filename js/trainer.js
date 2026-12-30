@@ -565,7 +565,19 @@ const groupSessions = (list) => {
   return out;
 };
 const groupStatus = (g) => (g.items.every((s) => s.status === 'cancelled') ? 'cancelled' : g.items.some((s) => s.status === 'missed') ? 'missed' : g.items.every((s) => s.status === 'done') ? 'done' : 'planned');
-const names = (g) => g.items.map((x) => (x.clients && x.clients.full_name) || '').join(' + ');
+const names = (g) => [...new Set(g.items.map((x) => (x.clients && x.clients.full_name) || ''))].join(' + ');
+// Дубли: у одного ученика больше одной тренировки в один день. Оставляем одну (проведённую/списанную — в первую очередь), лишние невыполненные удаляем.
+const dupsOf = (list) => {
+  const by = {};
+  list.forEach((s) => { const k = s.client_id + '|' + iso(new Date(s.starts_at)); (by[k] = by[k] || []).push(s); });
+  const ids = [];
+  Object.values(by).forEach((g) => {
+    if (g.length < 2) return;
+    const keep = g.find(isCharged) || g.find((x) => x.original_at) || g[0];
+    g.forEach((x) => { if (x !== keep && !isCharged(x)) ids.push(x.id); });
+  });
+  return ids;
+};
 function TCalendar() {
   const today = todayISO();
   const [month, setMonth] = useState(today.slice(0, 8) + '01');
@@ -622,6 +634,12 @@ function TCalendar() {
   const cells = [];
   for (let i = 0; i < 42; i++) cells.push(addDays(gridStart, i));
   const selGroups = byDay[sel] || [];
+  const dupIds = dupsOf(d.ses);
+  const removeDups = async () => {
+    if (!confirm('Убрать лишние тренировки (' + dupIds.length + ')? На каждый день у ученика останется одна. Проведённые и списанные не трогаю.')) return;
+    await q(sb.from('sessions').delete().in('id', dupIds));
+    toast('Убрано дублей: ' + dupIds.length); reload();
+  };
   const shiftMonth = (n) => { const m = new Date(first); m.setMonth(m.getMonth() + n); const mi = iso(m).slice(0, 8) + '01'; setMonth(mi); };
   return html`<div class="page">
     <${Top} title="Календарь" right=${html`<button type="button" class="btn ghost" onClick=${() => { setMonth(today.slice(0, 8) + '01'); setSel(today); }}>Сегодня</button>`} />
@@ -630,6 +648,7 @@ function TCalendar() {
       <h2 class="cal-title">${first.toLocaleDateString('ru-RU', { month: 'long', year: 'numeric' })}</h2>
       <button type="button" class="icon-btn" aria-label="Следующий месяц" onClick=${() => shiftMonth(1)}><${Icon} n="next" /></button>
     </div>
+    ${dupIds.length > 0 && html`<div class="dup-banner"><span>Есть дубли: ${dupIds.length} (у ученика две тренировки в один день)</span><button type="button" class="chip on" onClick=${removeDups}>Убрать дубли</button></div>`}
     <div class="cal">
       ${WD.map((w) => html`<div class="cal-wd">${w}</div>`)}
       ${cells.map((day) => {
@@ -672,11 +691,35 @@ function TCalendar() {
 }
 function MoveSheet({ items, onClose, onSaved }) {
   const s = items[0];
-  const cur = new Date(s.starts_at);
-  const [date, setDate] = useState(iso(cur));
+  const cur = new Date(s.starts_at), curDay = iso(cur), today = todayISO();
+  const [date, setDate] = useState(null);
   const [time, setTime] = useState(ruTime(s.starts_at));
   const [busy, setBusy] = useState(false);
+  const [month, setMonth] = useState(curDay.slice(0, 8) + '01');
+  const cids = items.map((x) => x.client_id), mine = new Set(items.map((x) => x.id));
+  const [info] = useLoad(async () => ({
+    ses: await q(sb.from('sessions').select('id,client_id,starts_at,status').in('client_id', cids).gte('starts_at', new Date(addDays(today, -60) + 'T00:00:00').toISOString())),
+    cls: await q(sb.from('clients').select('*').in('id', cids)),
+  }), []);
+  const others = info ? info.ses.filter((x) => !mine.has(x.id) && (x.status === 'planned' || x.status === 'done')) : [];
+  const busyDays = new Set(others.map((x) => iso(new Date(x.starts_at))));
+  const c0 = info && info.cls[0];
+  const usual = new Set((c0 && c0.weekdays) || []);
+  const lastDay = others.length ? others.map((x) => iso(new Date(x.starts_at))).sort().at(-1) : null;
+  const timeOn = (day) => (c0 && timeFor(c0, wdIdx(new Date(day + 'T00:00:00')))) || time;
+  const nextFree = () => {
+    if (!c0 || !usual.size) return null;
+    const from = curDay >= today ? addDays(curDay, 1) : today;
+    for (let i = 0; i < 400; i++) { const day = addDays(from, i); if (usual.has(wdIdx(new Date(day + 'T00:00:00'))) && !busyDays.has(day)) return day; }
+    return null;
+  };
+  const sug = info ? nextFree() : null;
+  const choose = (day) => { setDate(day); setTime(timeOn(day)); };
+  const first = new Date(month + 'T00:00:00'), gridStart = addDays(month, -wdIdx(first));
+  const cells = []; for (let i = 0; i < 42; i++) cells.push(addDays(gridStart, i));
+  const shiftMonth = (n) => { const m = new Date(first); m.setMonth(m.getMonth() + n); setMonth(iso(m).slice(0, 8) + '01'); };
   const save = async () => {
+    if (!date) return;
     const nd = sessionDate(date, time);
     setBusy(true);
     try {
@@ -690,10 +733,29 @@ function MoveSheet({ items, onClose, onSaved }) {
   const mv = movesOf(s);
   return html`<${Sheet} title="Перенести тренировку" sub=${items.map((x) => x.clients && x.clients.full_name).join(' + ')} onClose=${onClose}>
     <p class="muted">Сейчас: ${ruDate(s.starts_at, { weekday: 'short', day: 'numeric', month: 'long' })}, ${ruTime(s.starts_at)}</p>
-    <div class="grid2"><${Field} label="Новая дата" type="date" value=${date} onInput=${setDate} /><${Field} label="Время" type="time" value=${time} onInput=${setTime} /></div>
-    <p class="muted small">Перенос не сгорает — пакет не меняется.${items.length > 1 ? ' Переносится вся пара.' : ''} На старом месте в календаре останется отметка «перенесена».</p>
+    ${info && info.cls.map((c) => html`<p class="muted small">${c.full_name}: проведено ${c.package_used || 0} из ${c.package_total || 0}, осталось ${left(c)}${c.weekdays && c.weekdays.length ? ' · обычно ' + schedText(c) : ''}</p>`)}
+    ${lastDay && html`<p class="muted small">Последняя запланированная тренировка: ${ruDate(lastDay, { weekday: 'short', day: 'numeric', month: 'long' })}</p>`}
+    ${sug && html`<${Btn} full onClick=${() => { choose(sug); setMonth(sug.slice(0, 8) + '01'); }}>На ближайшее свободное окно: ${ruDate(sug, { weekday: 'short', day: 'numeric', month: 'short' })}<//>`}
+    <div class="row between">
+      <button type="button" class="icon-btn" aria-label="Предыдущий месяц" onClick=${() => shiftMonth(-1)}><${Icon} n="back" /></button>
+      <b class="cal-title">${first.toLocaleDateString('ru-RU', { month: 'long', year: 'numeric' })}</b>
+      <button type="button" class="icon-btn" aria-label="Следующий месяц" onClick=${() => shiftMonth(1)}><${Icon} n="next" /></button>
+    </div>
+    <div class="mv-grid">
+      ${WD.map((w) => html`<div class="mv-wd">${w}</div>`)}
+      ${cells.map((day) => {
+        const out = day.slice(0, 7) !== month.slice(0, 7), isBusy = busyDays.has(day), isCur = day === curDay, past = day < today;
+        const ok = info && !out && !isBusy && !isCur && !past;
+        const cls = 'mv-day' + (out ? ' out' : '') + (isBusy ? ' has' : '') + (isCur ? ' cur' : '') + (day === date ? ' pick' : '') + (day === lastDay ? ' last' : '');
+        return html`<button type="button" class=${cls} disabled=${!ok} aria-label=${new Date(day + 'T00:00:00').getDate() + (isBusy ? ': занято' : '')} onClick=${() => choose(day)}>
+          ${new Date(day + 'T00:00:00').getDate()}${ok && usual.has(wdIdx(new Date(day + 'T00:00:00'))) && html`<i class="mv-dot">•</i>`}</button>`;
+      })}
+    </div>
+    <div class="row wrap gap small muted"><span><i class="mv-key has"></i>есть тренировка</span><span><i class="mv-key cur"></i>переносимая</span><span><i class="mv-key last"></i>последняя запланированная</span><span class="red">• обычный день ученика</span></div>
+    <div class="grid2"><${Field} label="Дата" value=${date ? ruDate(date, { weekday: 'short', day: 'numeric', month: 'long' }) : 'выберите в календаре'} onInput=${() => {}} readonly /><${Field} label="Время" type="time" value=${time} onInput=${setTime} /></div>
+    <p class="muted small">Перенос не сгорает — пакет не меняется.${items.length > 1 ? ' Переносится вся пара.' : ''} Занятые дни выбрать нельзя. На старом месте в календаре останется отметка «перенесена».</p>
     ${mv.length > 0 && html`<div class="muted small">История переносов: ${mv.map((h) => ruDate(h.from, { day: 'numeric', month: 'short' }) + ' → ' + ruDate(h.to, { day: 'numeric', month: 'short' })).join(', ')}</div>`}
-    <${Btn} icon="cal" full disabled=${busy} onClick=${save}>${busy ? 'Переношу…' : 'Перенести'}<//>
+    <${Btn} icon="cal" full disabled=${busy || !date} onClick=${save}>${busy ? 'Переношу…' : date ? 'Перенести на ' + ruDate(date, { day: 'numeric', month: 'short' }) : 'Выберите дату'}<//>
   <//>`;
 }
 
