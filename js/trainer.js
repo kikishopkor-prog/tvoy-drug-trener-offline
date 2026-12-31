@@ -110,7 +110,7 @@ function THome() {
     <section class="card">
       <div class="row between"><h2>Сегодня</h2><span class="badge">${groups.filter((g) => groupStatus(g) !== 'cancelled').length} трен.</span></div>
       ${loading && !d ? html`<${Loading} />` : d && d.error ? html`<div class="stack"><p class="muted">Не получилось загрузить тренировки. Проверь интернет и нажми «Повторить».</p><p class="muted small">Ошибка: ${d.error}</p><${Btn} onClick=${reload}>Повторить<//></div>` :
-        !d || (!groups.length && !d.away.length && !d.me) ? html`<${Empty}>Сегодня тренировок нет. Чтобы они появились, открой «Календарь» и нажми «Заполнить на 4 недели».</${Empty}>` :
+        !d || (!groups.length && !d.away.length && !d.me) ? html`<${Empty}>Сегодня тренировок нет. Чтобы они появились, открой «Календарь» и нажми «Заполнить по пакету».</${Empty}>` :
         groups.map((g) => {
           const s = g.items[0], pair = g.items.length > 1, st = groupStatus(g);
           const href = pair && s.clients.pair_id ? '#/pair/' + s.clients.pair_id : '#/client/' + s.client_id;
@@ -316,7 +316,7 @@ function TClientForm({ id }) {
       const from = new Date(); from.setHours(0, 0, 0, 0);
       await q(sb.from('sessions').delete().eq('client_id', id).eq('status', 'planned').gte('starts_at', from.toISOString()));
     }
-    toast(v ? 'Перенесён в архив, будущие тренировки убраны' : 'Ученик восстановлен. Тренировки: Календарь → «Заполнить на 4 недели»'); go('/clients');
+    toast(v ? 'Перенесён в архив, будущие тренировки убраны' : 'Ученик восстановлен. Тренировки: Календарь → «Заполнить по пакету»'); go('/clients');
   };
   return html`<div class="page">
     <${Top} title=${isNew ? 'Новый ученик' : 'Анкета: ' + f.full_name} back=${isNew ? '/clients' : '/client/' + id} />
@@ -596,21 +596,41 @@ function TCalendar() {
   const fill = async () => {
     setBusy(true);
     try {
-      const start = todayISO(), end = addDays(start, 28);
-      const existing = await q(sb.from('sessions').select('client_id,starts_at,original_at').gte('starts_at', new Date(start + 'T00:00:00').toISOString()).lt('starts_at', new Date(end + 'T00:00:00').toISOString()));
-      const has = new Set(existing.map((s) => s.client_id + '|' + iso(new Date(s.original_at || s.starts_at))));
-      const rows = [];
-      d.clients.filter((c) => c.active && hasSchedule(c)).forEach((c) => {
-        for (let i = 0; i < 28; i++) {
+      const now = new Date(), start = todayISO(), end = addDays(start, 400);
+      const existing = await q(sb.from('sessions').select('id,client_id,starts_at,original_at,status').gte('starts_at', new Date(start + 'T00:00:00').toISOString()).lt('starts_at', new Date(end + 'T00:00:00').toISOString()));
+      const has = new Set(existing.map((x) => x.client_id + '|' + iso(new Date(x.original_at || x.starts_at))));
+      const planned = {};
+      existing.filter((x) => x.status === 'planned' && new Date(x.starts_at) >= now).forEach((x) => { (planned[x.client_id] = planned[x.client_id] || []).push(x); });
+      const rows = [], surplus = [], noPack = [];
+      d.clients.filter((c) => c.active && hasSchedule(c) && (!who || c.id === who)).forEach((c) => {
+        const pl = planned[c.id] || [];
+        const hasPack = (c.package_total || 0) > 0;
+        let need = hasPack ? left(c) - pl.length : Infinity;
+        if (hasPack && left(c) === 0) noPack.push(c.full_name);
+        if (hasPack && need < 0) pl.slice().sort((x, y) => y.starts_at.localeCompare(x.starts_at)).slice(0, -need).forEach((x) => surplus.push({ id: x.id, name: c.full_name }));
+        for (let i = 0; i < (hasPack ? 400 : 28) && need > 0; i++) {
           const day = addDays(start, i), wd = wdIdx(new Date(day + 'T00:00:00'));
           if (!c.weekdays.includes(wd)) continue;
           const dt = sessionDate(day, timeFor(c, wd));
-          if (dt < new Date()) continue;
-          if (!has.has(c.id + '|' + day)) rows.push({ client_id: c.id, starts_at: dt.toISOString() });
+          if (dt < now) continue;
+          if (has.has(c.id + '|' + day)) continue;
+          rows.push({ client_id: c.id, starts_at: dt.toISOString() }); need--;
         }
       });
       if (rows.length) await q(sb.from('sessions').insert(rows));
-      toast(rows.length ? 'Добавлено тренировок: ' + rows.length : 'Всё уже заполнено'); reload();
+      let removed = 0;
+      if (surplus.length) {
+        const cnt = {}; surplus.forEach((x) => { cnt[x.name] = (cnt[x.name] || 0) + 1; });
+        const txt = Object.entries(cnt).map(([n, k]) => n + ': ' + k).join(', ');
+        if (confirm('В календаре больше тренировок, чем осталось в пакете (' + txt + '). Убрать лишние с конца?')) {
+          await q(sb.from('sessions').delete().in('id', surplus.map((x) => x.id))); removed = surplus.length;
+        }
+      }
+      const parts = [];
+      if (rows.length) parts.push('Добавлено тренировок: ' + rows.length);
+      if (removed) parts.push('Убрано лишних: ' + removed);
+      if (!parts.length) parts.push(noPack.length ? 'Пакет закончился: ' + noPack.join(', ') : 'Всё уже заполнено по пакету');
+      toast(parts.join('. ')); reload();
     } finally { setBusy(false); }
   };
   const setStatus = async (g, status) => {
@@ -683,9 +703,9 @@ function TCalendar() {
     </section>
     <div class="row wrap gap">
       <select class="select grow-select" value=${who} onChange=${(e) => setWho(e.target.value)} aria-label="Ученик"><option value="">Все ученики</option>${d.clients.map((c) => html`<option value=${c.id}>${c.full_name}</option>`)}</select>
-      <${Btn} icon="plus" disabled=${busy} onClick=${fill}>${busy ? 'Заполняю…' : 'Заполнить на 4 недели'}<//>
+      <${Btn} icon="plus" disabled=${busy} onClick=${fill}>${busy ? 'Заполняю…' : 'Заполнить по пакету'}<//>
     </div>
-    <p class="muted small">«Заполнить» создаёт тренировки по дням и времени из анкет учеников. Уже созданные и перенесённые не дублируются.</p>
+    <p class="muted small">«Заполнить» ставит ровно столько тренировок, сколько осталось в пакете, по дням и времени из анкеты ученика. Уже созданные и перенесённые не дублируются. Если ученик не выбран, заполняются все.</p>
     ${move && html`<${MoveSheet} items=${move} onClose=${() => setMove(null)} onSaved=${() => { setMove(null); reload(); }} />`}
   </div>`;
 }
@@ -714,7 +734,9 @@ function MoveSheet({ items, onClose, onSaved }) {
     return null;
   };
   const sug = info ? nextFree() : null;
-  const choose = (day) => { setDate(day); setTime(timeOn(day)); };
+  const choose = (day) => { setDate(day); setTime(day === curDay ? ruTime(s.starts_at) : timeOn(day)); };
+  const sameDayOthers = date ? others.filter((x) => iso(new Date(x.starts_at)) === date) : [];
+  const unchanged = date && time && sessionDate(date, time).getTime() === cur.getTime();
   const first = new Date(month + 'T00:00:00'), gridStart = addDays(month, -wdIdx(first));
   const cells = []; for (let i = 0; i < 42; i++) cells.push(addDays(gridStart, i));
   const shiftMonth = (n) => { const m = new Date(first); m.setMonth(m.getMonth() + n); setMonth(iso(m).slice(0, 8) + '01'); };
@@ -745,17 +767,19 @@ function MoveSheet({ items, onClose, onSaved }) {
       ${WD.map((w) => html`<div class="mv-wd">${w}</div>`)}
       ${cells.map((day) => {
         const out = day.slice(0, 7) !== month.slice(0, 7), isBusy = busyDays.has(day), isCur = day === curDay, past = day < today;
-        const ok = info && !out && !isBusy && !isCur && !past;
+        const ok = info && !past;
         const cls = 'mv-day' + (out ? ' out' : '') + (isBusy ? ' has' : '') + (isCur ? ' cur' : '') + (day === date ? ' pick' : '') + (day === lastDay ? ' last' : '');
-        return html`<button type="button" class=${cls} disabled=${!ok} aria-label=${new Date(day + 'T00:00:00').getDate() + (isBusy ? ': занято' : '')} onClick=${() => choose(day)}>
-          ${new Date(day + 'T00:00:00').getDate()}${ok && usual.has(wdIdx(new Date(day + 'T00:00:00'))) && html`<i class="mv-dot">•</i>`}</button>`;
+        return html`<button type="button" class=${cls} disabled=${!ok} aria-label=${new Date(day + 'T00:00:00').getDate() + (isBusy ? ': есть тренировка' : isCur ? ': текущая' : '')} onClick=${() => choose(day)}>
+          ${new Date(day + 'T00:00:00').getDate()}${ok && !isBusy && !isCur && usual.has(wdIdx(new Date(day + 'T00:00:00'))) && html`<i class="mv-dot">•</i>`}</button>`;
       })}
     </div>
     <div class="row wrap gap small muted"><span><i class="mv-key has"></i>есть тренировка</span><span><i class="mv-key cur"></i>переносимая</span><span><i class="mv-key last"></i>последняя запланированная</span><span class="red">• обычный день ученика</span></div>
     <div class="grid2"><${Field} label="Дата" value=${date ? ruDate(date, { weekday: 'short', day: 'numeric', month: 'long' }) : 'выберите в календаре'} onInput=${() => {}} readonly /><${Field} label="Время" type="time" value=${time} onInput=${setTime} /></div>
-    <p class="muted small">Перенос не сгорает — пакет не меняется.${items.length > 1 ? ' Переносится вся пара.' : ''} Занятые дни выбрать нельзя. На старом месте в календаре останется отметка «перенесена».</p>
+    ${sameDayOthers.length > 0 && html`<div class="mv-warn">В этот день уже есть тренировка в ${sameDayOthers.map((x) => ruTime(x.starts_at)).join(', ')}. Если так и нужно — выберите время и переносите.</div>`}
+    ${date === curDay && html`<p class="muted small">Тот же день — можно просто поменять время.</p>`}
+    <p class="muted small">Перенос не сгорает — пакет не меняется.${items.length > 1 ? ' Переносится вся пара.' : ''} Выбрать можно любой день, в том числе с тренировкой и тот же. На старом месте в календаре останется отметка «перенесена».</p>
     ${mv.length > 0 && html`<div class="muted small">История переносов: ${mv.map((h) => ruDate(h.from, { day: 'numeric', month: 'short' }) + ' → ' + ruDate(h.to, { day: 'numeric', month: 'short' })).join(', ')}</div>`}
-    <${Btn} icon="cal" full disabled=${busy || !date} onClick=${save}>${busy ? 'Переношу…' : date ? 'Перенести на ' + ruDate(date, { day: 'numeric', month: 'short' }) : 'Выберите дату'}<//>
+    <${Btn} icon="cal" full disabled=${busy || !date || unchanged} onClick=${save}>${busy ? 'Переношу…' : !date ? 'Выберите дату' : unchanged ? 'Измените дату или время' : date === curDay ? 'Поменять время на ' + time : 'Перенести на ' + ruDate(date, { day: 'numeric', month: 'short' }) + ', ' + time}<//>
   <//>`;
 }
 
