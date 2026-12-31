@@ -316,3 +316,4 @@ div.ex-name { padding: 8px 10px; }
 .mv-dot { position: absolute; bottom: 4px; font-style: normal; font-size: 11px; line-height: 8px; color: #f87171; }
 .mv-key { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; background: var(--s2); }
 .mv-key.has { background: #059669; } .mv-key.cur { background: #450a0a; box-shadow: inset 0 0 0 1px #ef4444; } .mv-key.last { box-shadow: 0 0 0 2px #facc15; }
+.mv-warn { padding: 10px 12px; border: 1px solid rgba(234,179,8,.45); border-radius: 12px; color: #fde047; font-size: 13px; }
